@@ -750,6 +750,24 @@ fn a_window_bigger_than_its_monitor_shrinks_to_fit() {
 }
 
 #[test]
+fn a_zoomed_window_bigger_than_its_monitor_shrinks_to_fit() {
+    // The monitor is known only after the UI zoomed, as on Wayland.
+    let fixture = Fixture::new(&[]);
+    let mut app = fixture.app();
+    app.window.saved = true;
+    let layout = Vec2::new(super::super::LAYOUT_WIDTH, super::super::LAYOUT_HEIGHT);
+    let mut harness = harness_on_monitor(app, Vec2::new(640.0, 360.0), layout);
+    harness.ctx.set_zoom_factor(2.0);
+    harness.step();
+    // At zoom 2 the monitor is 1280 by 720 on screen. The window keeps its
+    // width and loses height, then goes back to points.
+    assert_eq!(
+        inner_size_commands(&harness),
+        vec![Vec2::new(layout.x / 2.0, 360.0)]
+    );
+}
+
+#[test]
 fn the_first_window_is_sized_for_its_monitor() {
     let fixture = Fixture::new(&[]);
     let default = Vec2::new(super::super::DEFAULT_WIDTH, super::super::DEFAULT_HEIGHT);

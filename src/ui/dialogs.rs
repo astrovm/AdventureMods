@@ -301,6 +301,31 @@ mod tests {
     }
 
     #[test]
+    fn long_choice_lists_scroll_and_keep_cancel_on_screen() {
+        let options = (1..=40).map(|n| format!("Option {n}")).collect();
+        let dialog = ChoiceDialog::new("long", "Many", options, None);
+        let harness = Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, dialog: &mut ChoiceDialog| {
+                    // Nothing is clicked, so the dialog gives no answer.
+                    let _ = dialog.show(ui.ctx());
+                },
+                dialog,
+            );
+
+        let title = harness.get_by_label("Many").rect();
+        let cancel = harness.get_by_label("Cancel").rect();
+        assert!(title.top() >= 0.0, "{title:?}");
+        assert!(cancel.bottom() <= 600.0, "{cancel:?}");
+        // The list takes at most 60% of the window.
+        assert!(
+            cancel.top() - title.bottom() <= 600.0 * 0.6 + 40.0,
+            "{title:?} {cancel:?}"
+        );
+    }
+
+    #[test]
     fn choice_dialogs_can_be_cancelled() {
         let mut harness = choice_harness();
 

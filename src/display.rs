@@ -177,6 +177,14 @@ mod tests {
         );
         assert_eq!(preferred_resolution([(1080, 1920)]), Some((1080, 1920)));
         assert_eq!(preferred_resolution([]), None);
+        // A monitor with no width or no height is not a monitor.
+        assert_eq!(preferred_resolution([(0, 1080)]), None);
+        assert_eq!(preferred_resolution([(1920, 0)]), None);
+        // The biggest area wins, not the longest sides.
+        assert_eq!(
+            preferred_resolution([(3000, 100), (1920, 1080)]),
+            Some((1920, 1080))
+        );
     }
 
     #[test]
