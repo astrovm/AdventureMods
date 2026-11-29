@@ -25,10 +25,9 @@ exclude_re = [
     # tint and offset what is painted. Both forms of the name: "in press" for
     # a change inside, "replace press ->" for its return value.
     "^src/ui/motion\\.rs:\\d+:\\d+: replace (highlight|press)\\b",
-    "in (highlight|press)$",
+    "^src/ui/motion\\.rs:.* in (highlight|press)$",
     # The focus outline and the card frame: color, radius and shadow.
-    "\\bfocus_ring\\b",
-    "\\bcard\\b",
+    "^src/ui/widgets\\.rs:.*\\b(focus_ring|card)\\b",
     # src/ui/setup.rs
     "\\bshow_cover\\b",
     "\\bspinner\\b",

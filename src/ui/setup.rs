@@ -1189,7 +1189,7 @@ impl SetupFlow {
             .expect("work steps always have an install view");
         let busy = self.task.is_some();
         centered(ui, |ui| {
-            ui.set_max_width(620.0);
+            ui.set_max_width(INSTALL_CARD_WIDTH);
             widgets::card().inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for task in &install.tasks {
@@ -1202,8 +1202,10 @@ impl SetupFlow {
                                     ui.label(RichText::new(task.title).strong());
                                     widgets::caption(ui, task.subtitle());
                                 });
-                                let (rect, response) =
-                                    ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::hover());
+                                let (rect, response) = ui.allocate_exact_size(
+                                    Vec2::splat(STATUS_ICON_SIZE),
+                                    egui::Sense::hover(),
+                                );
                                 match task.state {
                                     TaskState::Pending => {}
                                     TaskState::Running => {
@@ -1500,6 +1502,10 @@ fn prefetch_order(mods: &[ModEntry], index: Option<usize>, page: usize) -> Vec<&
 /// The most of the preview panel's height its picture takes: its share in
 /// the layout's window size, where the description and links fit under it.
 const PICTURE_SHARE: f32 = 0.47;
+/// The width of the install card, in points.
+const INSTALL_CARD_WIDTH: f32 = 620.0;
+/// The size of the status icon at the end of each install row, in points.
+const STATUS_ICON_SIZE: f32 = 36.0;
 
 /// Whether the mod list and its preview fit side by side in `width`, and how
 /// wide each column is: 24 points at both sides, and 24 between two columns.

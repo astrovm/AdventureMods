@@ -758,9 +758,9 @@ fn install_texts_leave_room_for_the_status_icons() {
         .iter()
         .flat_map(|task| [task.title.to_owned(), task.subtitle().to_owned()])
         .collect();
-    // The card is 620 points wide in the middle of the 1280-point window. Each
-    // row has 8 + 16 points of margins and a 36-point icon on the right.
-    let icons_left = 640.0 + 310.0 - 8.0 - 16.0 - 36.0;
+    // The card is in the middle of the 1280-point window. Each row has 8 + 16
+    // points of margins and the status icon on the right.
+    let icons_left = 640.0 + INSTALL_CARD_WIDTH / 2.0 - 8.0 - 16.0 - STATUS_ICON_SIZE;
     let mut checked = 0;
     for shape in &harness.output().shapes {
         if let egui::Shape::Text(text) = &shape.shape
