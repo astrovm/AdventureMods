@@ -2182,6 +2182,43 @@ fn game_path_flag_is_validated_instead_of_detected() {
     );
 }
 
+/// Answers every list with the option the prompt marks as the default.
+struct DefaultPrompt;
+
+impl Prompt for DefaultPrompt {
+    fn select(&self, _prompt: &str, _items: &[String], default: usize) -> anyhow::Result<usize> {
+        Ok(default)
+    }
+
+    fn multi_select(
+        &self,
+        _prompt: &str,
+        _items: &[String],
+        _defaults: &[bool],
+    ) -> anyhow::Result<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
+    fn confirm(&self, _prompt: &str, default: bool) -> anyhow::Result<bool> {
+        Ok(default)
+    }
+}
+
+#[test]
+fn language_prompts_start_on_the_saved_choices() {
+    with_test_settings(|settings| {
+        set_string(settings, "sadx-subtitle-language", "german");
+        set_string(settings, "sadx-voice-language", "english");
+
+        let selection =
+            resolve_setup_languages(&empty_setup_args(), GameKind::SADX, Some(&DefaultPrompt))
+                .unwrap();
+
+        assert_eq!(selection.subtitle, SubtitleLanguage::German);
+        assert_eq!(selection.voice, VoiceLanguage::English);
+    });
+}
+
 #[test]
 fn voice_language_keeps_the_saved_choice_without_flag_or_prompt() {
     with_test_settings(|settings| {

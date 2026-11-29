@@ -737,6 +737,49 @@ fn cancelling_the_mod_download_waits_for_it_and_goes_back() {
 }
 
 #[test]
+fn install_texts_leave_room_for_the_status_icons() {
+    let dir = game_dir(&["proton-ready", "hold-mods"]);
+    let mut harness = harness(flow(GameKind::SA2, dir.path(), work()));
+    act(&mut harness, |flow| {
+        flow.on_next();
+        flow.on_next();
+        flow.on_next();
+    });
+    run_until(&mut harness, "mods downloading", |state| {
+        step_id(state) == StepId::DownloadMods
+    });
+    let texts: Vec<String> = harness
+        .state()
+        .flow
+        .install
+        .as_ref()
+        .unwrap()
+        .tasks
+        .iter()
+        .flat_map(|task| [task.title.to_owned(), task.subtitle().to_owned()])
+        .collect();
+    // The card is 620 points wide in the middle of the 1280-point window. Each
+    // row has 8 + 16 points of margins and a 36-point icon on the right.
+    let icons_left = 640.0 + 310.0 - 8.0 - 16.0 - 36.0;
+    let mut checked = 0;
+    for shape in &harness.output().shapes {
+        if let egui::Shape::Text(text) = &shape.shape
+            && texts.iter().any(|t| t == text.galley.text())
+        {
+            checked += 1;
+            let bounds = text.visual_bounding_rect();
+            assert!(
+                bounds.right() <= icons_left,
+                "{:?} {bounds:?}",
+                text.galley.text()
+            );
+        }
+    }
+    assert!(checked >= texts.len(), "{checked} of {texts:?}");
+    let _ = std::fs::remove_file(dir.path().join("hold-mods"));
+}
+
+#[test]
 fn cancelling_while_the_prefetch_finishes_installs_nothing() {
     let dir = game_dir(&["proton-ready", "hold-prefetch"]);
     let mut harness = harness(flow(GameKind::SA2, dir.path(), work()));

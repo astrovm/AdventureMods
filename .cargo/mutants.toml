@@ -21,8 +21,14 @@ exclude_re = [
     "\\bpaint_backdrops\\b",
     # src/ui/theme.rs
     "\\bpaint_background\\b",
-    # src/ui/motion.rs: the button press offset
-    "in press$",
+    # src/ui/motion.rs: the hover and press animations. Their values only
+    # tint and offset what is painted. Both forms of the name: "in press" for
+    # a change inside, "replace press ->" for its return value.
+    "^src/ui/motion\\.rs:\\d+:\\d+: replace (highlight|press)\\b",
+    "in (highlight|press)$",
+    # The focus outline and the card frame: color, radius and shadow.
+    "\\bfocus_ring\\b",
+    "\\bcard\\b",
     # src/ui/setup.rs
     "\\bshow_cover\\b",
     "\\bspinner\\b",
@@ -31,4 +37,10 @@ exclude_re = [
     # src/ui/images.rs: an image exactly MAX_WIDTH wide is resized to the
     # same size.
     "replace > with >= in decode$",
+    # src/ui/welcome.rs: when the image and the area have the same shape,
+    # both branches give the whole image.
+    "replace > with >= in cover_uv$",
+    # src/setup/common.rs: an archive exactly MAX_CACHED_ARCHIVE_AGE old, to
+    # the nanosecond, is kept or dropped; no test can make that age.
+    "replace > with >= in discard_stale_archive$",
 ]

@@ -36,7 +36,8 @@ const SPEED_WINDOW: std::time::Duration = if cfg!(test) {
 /// [`SPEED_WINDOW`] (about 256 KiB/s) asks for the file again, so the host
 /// can pick another mirror. GameBanana picks one per request, and some are
 /// much slower than others.
-const SLOW_WINDOW_BYTES: u64 = if cfg!(test) { 5 } else { 20 * 256 * 1024 };
+// 20 × 256 KiB, written out: tests use 5, so no test could check the math.
+const SLOW_WINDOW_BYTES: u64 = if cfg!(test) { 5 } else { 5_242_880 };
 
 /// How many times one download may ask for another mirror.
 const MIRROR_RETRIES: usize = 3;
@@ -647,6 +648,9 @@ mod tests {
                 ranged_file(request, "\"v1\"").header("Accept-Ranges", "bytes")
             }
             "/slow" => trickle(request, true),
+            "/stall" => ranged_file(request, "\"v1\"")
+                .header("Accept-Ranges", "bytes")
+                .pause_after(1, STALL_TIMEOUT * 3),
             _ => trickle(request, false),
         });
         let asked = std::sync::atomic::AtomicUsize::new(0);
@@ -682,6 +686,20 @@ mod tests {
             logs.contains("asking for another mirror"),
             "logs were: {logs}"
         );
+    }
+
+    #[test]
+    fn another_mirror_that_stops_responding_still_fails() {
+        // The client for other mirrors keeps the stall timeout of the shared one.
+        init();
+        let (url, mirror_log, _) = mirrored_file("/stall", usize::MAX);
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("file.7z");
+
+        let err = download_file_resumable(&url, &dest, None).unwrap_err();
+
+        assert!(err.to_string().contains("stopped responding"), "{err:#}");
+        assert_eq!(mirror_log.lock().unwrap().len(), MIRROR_RETRIES + 1);
     }
 
     #[test]

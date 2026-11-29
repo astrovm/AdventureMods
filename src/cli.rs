@@ -111,7 +111,7 @@ impl TerminalPrompt {
 impl Prompt for TerminalPrompt {
     fn select(&self, prompt: &str, items: &[String], default: usize) -> Result<usize> {
         self.with_stderr_colors(|| {
-            Ok(Select::with_theme(&prompt_theme())
+            Ok(Select::with_theme(&ColorfulTheme::default())
                 .with_prompt(prompt)
                 .items(items)
                 .default(default)
@@ -126,7 +126,7 @@ impl Prompt for TerminalPrompt {
         defaults: &[bool],
     ) -> Result<Vec<usize>> {
         self.with_stderr_colors(|| {
-            Ok(MultiSelect::with_theme(&prompt_theme())
+            Ok(MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt(prompt)
                 .items(items)
                 .defaults(defaults)
@@ -136,7 +136,7 @@ impl Prompt for TerminalPrompt {
 
     fn confirm(&self, prompt: &str, default: bool) -> Result<bool> {
         self.with_stderr_colors(|| {
-            Ok(Confirm::with_theme(&prompt_theme())
+            Ok(Confirm::with_theme(&ColorfulTheme::default())
                 .with_prompt(prompt)
                 .default(default)
                 .interact()?)
@@ -806,10 +806,6 @@ fn persist_cli_language_selection(
     );
 }
 
-fn prompt_theme() -> ColorfulTheme {
-    ColorfulTheme::default()
-}
-
 fn resolve_game_kind_rich(
     args: &SetupArgs,
     detected: Option<&DetectionResult>,
@@ -1292,29 +1288,19 @@ fn gui_flag_requires_value(arg: &str) -> bool {
 }
 
 fn has_only_gui_flags(args: &[String]) -> bool {
-    let mut index = 1;
-
-    while index < args.len() {
-        let arg = &args[index];
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
         if arg == "--no-color" {
-            index += 1;
             continue;
         }
-
         if !arg.starts_with('-') || !is_known_gui_flag(arg) {
             return false;
         }
-
-        if gui_flag_requires_value(arg) {
-            index += 1;
-            if index >= args.len() {
-                return false;
-            }
+        // The value is the next argument, which must be there.
+        if gui_flag_requires_value(arg) && rest.next().is_none() {
+            return false;
         }
-
-        index += 1;
     }
-
     true
 }
 

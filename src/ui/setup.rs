@@ -644,13 +644,17 @@ impl SetupFlow {
         let Some(last) = self.steps.len().checked_sub(1) else {
             return start;
         };
-        let mut index = start;
         // Never skip the last step, the finish screen.
-        while index < last && (self.work.is_step_complete)(self.steps[index].id, &self.game) {
-            tracing::info!("Auto-skipping completed step: {}", self.steps[index].id);
-            index += 1;
-        }
-        index
+        (start..last)
+            .find(|&index| {
+                let id = self.steps[index].id;
+                let complete = (self.work.is_step_complete)(id, &self.game);
+                if complete {
+                    tracing::info!("Auto-skipping completed step: {id}");
+                }
+                !complete
+            })
+            .unwrap_or(last.max(start))
     }
 
     fn steam_status(&mut self) -> &SteamConfigStatus {

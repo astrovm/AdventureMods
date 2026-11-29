@@ -253,16 +253,6 @@ fn banner_with(ui: &mut Ui, tone: Tone, content: impl FnOnce(&mut Ui)) -> Respon
         .response
 }
 
-/// A colored dot with a short state label, such as "Mods installed".
-pub fn status_dot(ui: &mut Ui, tone: Tone, label: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (dot, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 6.0, tone.color());
-        ui.label(RichText::new(label).strong().color(tone.color()));
-    });
-}
-
 /// Dimmed, smaller text that wraps.
 pub fn caption(ui: &mut Ui, text: &str) -> Response {
     ui.add(
@@ -665,6 +655,37 @@ mod tests {
     }
 
     #[test]
+    fn toggle_row_texts_wrap_inside_the_row() {
+        let subtitle = "Restores the look of the Dreamcast version, with its \
+                        original menus, models, textures and lighting in every stage";
+        let harness = Harness::builder()
+            .with_size(egui::vec2(360.0, 300.0))
+            .build_ui(|ui| {
+                theme::apply_ui(ui);
+                toggle_row(ui, &mut false, "Dreamcast Conversion", subtitle);
+            });
+
+        let row = harness.get_by_label("Dreamcast Conversion").rect();
+        let texts: Vec<egui::Rect> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.visual_bounding_rect()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        for text in texts {
+            assert!(
+                text.left() >= row.left() + TOGGLE_TEXT_LEFT - 1.0,
+                "{text:?} {row:?}"
+            );
+            assert!(text.right() <= row.right() - 16.0, "{text:?} {row:?}");
+        }
+    }
+
+    #[test]
     fn every_widget_renders_in_and_out_of_focus() {
         let mut harness = Harness::new_ui_state(
             |ui, clicks: &mut Vec<&'static str>| {
@@ -682,7 +703,6 @@ mod tests {
                     clicks.push("Voices");
                 }
                 banner(ui, Tone::Warning, "Needs access");
-                status_dot(ui, Tone::Success, "Mods installed");
                 caption(ui, "Small print");
                 pad_hint(ui, "A", theme::SUCCESS, "Select");
                 status_page(ui, "✔", Tone::Success, "Proton Is Ready", "All set");
