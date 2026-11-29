@@ -307,12 +307,11 @@ mod tests {
         let harness = Harness::builder()
             .with_size(egui::vec2(800.0, 600.0))
             .build_ui_state(
-                |ui, (dialog, answers): &mut (ChoiceDialog, Vec<Answer>)| {
-                    if let Some(answer) = dialog.show(ui.ctx()) {
-                        answers.push(answer);
-                    }
+                |ui, dialog: &mut ChoiceDialog| {
+                    // Nothing is clicked, so the dialog gives no answer.
+                    let _ = dialog.show(ui.ctx());
                 },
-                (dialog, Vec::new()),
+                dialog,
             );
 
         let title = harness.get_by_label("Many").rect();
