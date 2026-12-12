@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -776,7 +777,133 @@ fn install_texts_leave_room_for_the_status_icons() {
         }
     }
     assert!(checked >= texts.len(), "{checked} of {texts:?}");
+
+    // The status icons are inside the card, in the space the texts leave.
+    let row_right = icons_left + STATUS_ICON_SIZE;
+    let in_its_space =
+        |icon: egui::Rect| icon.left() >= row_right - 48.5 && icon.right() <= row_right + 0.5;
+    let done_marks: Vec<egui::Rect> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "✔" => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(done_marks.len(), 2, "the runtimes and the mod manager");
+    for mark in done_marks {
+        assert!(in_its_space(mark), "{mark:?} is not left of {row_right}");
+    }
+    let spinners: Vec<egui::Rect> = harness
+        .query_all_by_role(egui::accesskit::Role::ProgressIndicator)
+        .map(|node| node.rect())
+        .filter(|rect| (rect.width() - STATUS_ICON_SIZE).abs() < 0.5)
+        .collect();
+    assert_eq!(spinners.len(), 1, "the mods are still downloading");
+    assert!(in_its_space(spinners[0]), "{spinners:?}");
     let _ = std::fs::remove_file(dir.path().join("hold-mods"));
+}
+
+#[test]
+fn only_the_last_question_before_the_work_says_install() {
+    let dir = game_dir(&[]);
+    let mut setup = flow(GameKind::SA2, dir.path(), work());
+    let languages = setup
+        .steps
+        .iter()
+        .position(|step| step.id == StepId::LanguageOptions)
+        .unwrap();
+    setup.current = languages;
+    assert_eq!(setup.next_label(), Some("Install"));
+
+    // With one more question after the languages, the work no longer follows
+    // them: it follows the new question.
+    let question = SetupStep {
+        id: StepId::Complete,
+        title: "One More Question",
+        description: String::new(),
+        kind: StepKind::Info,
+    };
+    setup.steps.insert(languages + 1, question);
+    assert_eq!(setup.next_label(), Some("Continue"));
+    setup.current = languages + 1;
+    assert_eq!(setup.next_label(), Some("Install"));
+}
+
+#[test]
+fn focus_starts_on_the_main_button_except_on_the_mod_list() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut harness = harness(flow(GameKind::SA2, dir.path(), work()));
+    harness.run_steps(2);
+    assert!(harness.get_by_label("Continue").is_focused());
+
+    // On the mod list the first mod has the focus instead.
+    act(&mut harness, SetupFlow::on_next);
+    assert_eq!(step_id(harness.state()), StepId::SelectMods);
+    let first_mod = common::recommended_mods_for_game(GameKind::SA2)[0].name;
+    let check_box = egui::accesskit::Role::CheckBox;
+    assert!(
+        harness
+            .get_by_role_and_label(check_box, first_mod)
+            .is_focused()
+    );
+    assert!(!harness.get_by_label("Continue").is_focused());
+
+    // An error hides the list, so the button to try again has the focus.
+    std::fs::write(dir.path().join("panic-complete"), "").unwrap();
+    act(&mut harness, |flow| {
+        flow.guarded("test", SetupFlow::on_next)
+    });
+    assert_eq!(step_id(harness.state()), StepId::SelectMods);
+    harness.get_by_label("Something Went Wrong");
+    assert!(harness.get_by_label("Try Again").is_focused());
+}
+
+static SIZE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+/// [`fake_size`], counting how many times it is asked.
+fn counted_size(mod_entry: &ModEntry) -> Option<u64> {
+    SIZE_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+    fake_size(mod_entry)
+}
+
+#[test]
+fn download_sizes_are_looked_up_once_per_mod() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut counting = work();
+    counting.download_size_of = Some(counted_size);
+    let mut setup = flow(GameKind::SA2, dir.path(), counting);
+    // Poll for up to 20 s. Every line runs at least once, so line coverage
+    // does not depend on how fast the lookups are.
+    let poll_until = |setup: &mut SetupFlow, done: fn(&SetupFlow) -> bool| {
+        (0..4000).any(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            setup.poll();
+            done(setup)
+        })
+    };
+
+    // The mod list opens twice before the sizes arrive, and once after.
+    setup.on_next();
+    setup.on_back();
+    setup.on_next();
+    assert_eq!(setup.step().map(|step| step.id), Some(StepId::SelectMods));
+    assert!(
+        poll_until(&mut setup, |setup| setup.estimates.is_some()),
+        "the sizes never arrived"
+    );
+    setup.on_back();
+    setup.on_next();
+    assert!(
+        poll_until(&mut setup, |setup| setup.estimates_rx.is_none()),
+        "a lookup never ended"
+    );
+
+    let mods = common::recommended_mods_for_game(GameKind::SA2).len();
+    assert_eq!(SIZE_LOOKUPS.load(Ordering::Relaxed), mods);
 }
 
 #[test]

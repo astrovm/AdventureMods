@@ -1694,17 +1694,22 @@ fn install_mod_reuses_cached_archive_and_drops_broken_ones() {
     assert!(install_mod_with_progress(&game, &mod_entry, None).is_err());
     assert!(!cached.exists());
 
-    // Archives older than a day are downloaded again.
-    std::fs::write(&cached, "Name=Old").unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
-    std::fs::File::options()
-        .write(true)
-        .open(&cached)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    discard_stale_archive(&cached);
-    assert!(!cached.exists());
+    // An archive is kept for a day. An older one is downloaded again.
+    let kept_after = |hours: u64| {
+        std::fs::write(&cached, "Name=Old").unwrap();
+        let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&cached)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        discard_stale_archive(&cached);
+        cached.exists()
+    };
+    assert!(kept_after(23), "an archive from the last day is reused");
+    assert!(!kept_after(25), "an archive over a day old is dropped");
+    assert!(!kept_after(48));
 
     unsafe {
         std::env::remove_var("ADVENTURE_MODS_7ZZ");

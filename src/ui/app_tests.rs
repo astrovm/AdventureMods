@@ -668,6 +668,25 @@ fn a_toast_stays_for_a_few_seconds_and_keeps_the_window_repainting() {
     assert_eq!(repaint_delay(&harness), Duration::ZERO);
 }
 
+#[test]
+fn a_toast_is_gone_the_moment_its_time_is_up() {
+    let fixture = Fixture::new(&[]);
+    let mut harness = fixture.harness();
+    run_until(&mut harness, "scan", scanned);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().toast(&ctx, "Hello");
+    let until = harness.state().toasts[0].until;
+
+    harness.input_mut().time = Some(until - 0.01);
+    harness.run_steps(2);
+    harness.get_by_label("Hello");
+
+    harness.input_mut().time = Some(until);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hello").is_none());
+    assert!(harness.state().toasts.is_empty());
+}
+
 fn inner_size_commands(harness: &Harness<'_, AdventureModsApp>) -> Vec<Vec2> {
     harness.output().viewport_output[&egui::ViewportId::ROOT]
         .commands
@@ -999,6 +1018,66 @@ fn a_normal_frame_stays_open_and_the_test_frame_requests_close() {
     harness.state_mut().quit_after_first_frame = true;
     harness.step();
     assert!(closes(&harness));
+}
+
+#[test]
+fn eframe_hands_controller_presses_to_egui_before_each_frame() {
+    let fixture = Fixture::new(&[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = fixture.app();
+    app.set_gamepad(Gamepad::fake(rx, true));
+    let mut app = EframeApp {
+        app,
+        quit_after_first_frame: false,
+    };
+    tx.send(PadButton::Down).unwrap();
+    let mut input = egui::RawInput::default();
+
+    eframe::App::raw_input_hook(&mut app, &egui::Context::default(), &mut input);
+
+    // Down on the D-pad is a press and a release of the Down arrow key.
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(input.events, [key(true), key(false)]);
+}
+
+#[test]
+fn the_window_is_cleared_to_the_color_at_the_bottom_of_the_background() {
+    let fixture = Fixture::new(&[]);
+    let mut harness = Harness::new_ui_state(
+        |ui, app: &mut EframeApp| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        },
+        EframeApp {
+            app: fixture.app(),
+            quit_after_first_frame: false,
+        },
+    );
+    harness.run_steps(2);
+    // The background gradient is painted first, under every panel. Its last
+    // corner is the bottom left one.
+    let meshes: Vec<egui::Color32> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.last().map(|vertex| vertex.color),
+            _ => None,
+        })
+        .collect();
+    let bottom = meshes[0];
+    assert_eq!(bottom, egui::Color32::from_rgb(0x06, 0x15, 0x3a));
+
+    // The window shows the clear color before the first frame and while it
+    // is resized, so it must be the same dark blue, fully opaque.
+    let [r, g, b, a] = eframe::App::clear_color(harness.state(), &egui::Visuals::dark())
+        .map(|channel| (channel * 255.0).round() as u8);
+    assert_eq!(egui::Color32::from_rgba_premultiplied(r, g, b, a), bottom);
 }
 
 #[test]
