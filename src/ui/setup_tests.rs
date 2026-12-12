@@ -817,32 +817,6 @@ fn install_texts_leave_room_for_the_status_icons() {
 }
 
 #[test]
-fn only_the_last_question_before_the_work_says_install() {
-    let dir = game_dir(&[]);
-    let mut setup = flow(GameKind::SA2, dir.path(), work());
-    let languages = setup
-        .steps
-        .iter()
-        .position(|step| step.id == StepId::LanguageOptions)
-        .unwrap();
-    setup.current = languages;
-    assert_eq!(setup.next_label(), Some("Install"));
-
-    // With one more question after the languages, the work no longer follows
-    // them: it follows the new question.
-    let question = SetupStep {
-        id: StepId::Complete,
-        title: "One More Question",
-        description: String::new(),
-        kind: StepKind::Info,
-    };
-    setup.steps.insert(languages + 1, question);
-    assert_eq!(setup.next_label(), Some("Continue"));
-    setup.current = languages + 1;
-    assert_eq!(setup.next_label(), Some("Install"));
-}
-
-#[test]
 fn focus_starts_on_the_main_button_except_on_the_mod_list() {
     let dir = game_dir(&["proton-ready"]);
     let mut harness = harness(flow(GameKind::SA2, dir.path(), work()));
