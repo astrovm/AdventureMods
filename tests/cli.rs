@@ -18,17 +18,10 @@ use support::{EnvGuard, env_lock, leak_str};
 /// A command for a test that runs the CLI. `program` is the app, or `script`
 /// when the app needs a terminal. If the app opens its window instead of
 /// running the command, the window closes after one frame. Without this, the
-/// test would wait forever wherever a display exists, as under Xvfb. The
-/// settings folder is a scratch one, so such a window cannot save its size
-/// over the real settings of whoever runs the tests.
+/// test would wait forever wherever a display exists, as under Xvfb.
 fn cli_command(program: &str) -> Command {
     let mut command = Command::new(program);
-    command
-        .env("ADVENTURE_MODS_QUIT_AFTER_FIRST_FRAME", "1")
-        .env(
-            "XDG_CONFIG_HOME",
-            concat!(env!("CARGO_TARGET_TMPDIR"), "/cli-config"),
-        );
+    command.env("ADVENTURE_MODS_QUIT_AFTER_FIRST_FRAME", "1");
     command
 }
 
@@ -1859,7 +1852,7 @@ fn run_on_tty(args: &str, input: &[u8]) -> Option<(bool, String)> {
     let command = format!("\"{}\" {args}", env!("CARGO_BIN_EXE_adventure-mods"));
     let mut child = cli_command("script")
         .args(["-qfec", &command, "/dev/null"])
-        // Colors and the banner are on, whatever the shell of the tests says.
+        // NO_COLOR in the shell of the tests must not hide the banner.
         .env_remove("NO_COLOR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
