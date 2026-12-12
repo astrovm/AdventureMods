@@ -778,10 +778,22 @@ fn install_texts_leave_room_for_the_status_icons() {
     }
     assert!(checked >= texts.len(), "{checked} of {texts:?}");
 
-    // The status icons are inside the card, in the space the texts leave.
+    // The status icons fill the space the texts leave, at the right edge of
+    // the row, one under the other.
     let row_right = icons_left + STATUS_ICON_SIZE;
     let in_its_space =
-        |icon: egui::Rect| icon.left() >= row_right - 48.5 && icon.right() <= row_right + 0.5;
+        |icon: egui::Rect| icon.left() >= icons_left - 0.5 && icon.right() <= row_right + 0.5;
+    let spinners: Vec<egui::Rect> = harness
+        .query_all_by_role(egui::accesskit::Role::ProgressIndicator)
+        .map(|node| node.rect())
+        .filter(|rect| (rect.width() - STATUS_ICON_SIZE).abs() < 0.5)
+        .collect();
+    assert_eq!(spinners.len(), 1, "the mods are still downloading");
+    let spinner = spinners[0];
+    assert!(
+        in_its_space(spinner),
+        "{spinner:?} in {icons_left}..{row_right}"
+    );
     let done_marks: Vec<egui::Rect> = harness
         .output()
         .shapes
@@ -795,15 +807,12 @@ fn install_texts_leave_room_for_the_status_icons() {
         .collect();
     assert_eq!(done_marks.len(), 2, "the runtimes and the mod manager");
     for mark in done_marks {
-        assert!(in_its_space(mark), "{mark:?} is not left of {row_right}");
+        assert!(in_its_space(mark), "{mark:?} in {icons_left}..{row_right}");
+        assert!(
+            (mark.center().x - spinner.center().x).abs() < 0.5,
+            "{mark:?} is not under {spinner:?}"
+        );
     }
-    let spinners: Vec<egui::Rect> = harness
-        .query_all_by_role(egui::accesskit::Role::ProgressIndicator)
-        .map(|node| node.rect())
-        .filter(|rect| (rect.width() - STATUS_ICON_SIZE).abs() < 0.5)
-        .collect();
-    assert_eq!(spinners.len(), 1, "the mods are still downloading");
-    assert!(in_its_space(spinners[0]), "{spinners:?}");
     let _ = std::fs::remove_file(dir.path().join("hold-mods"));
 }
 

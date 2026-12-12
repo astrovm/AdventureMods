@@ -1198,7 +1198,10 @@ impl SetupFlow {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.set_width(ui.available_width() - 48.0);
+                                    // The rest of the row is for the status
+                                    // icon and the gap before it.
+                                    let icon_space = STATUS_ICON_SIZE + ui.spacing().item_spacing.x;
+                                    ui.set_width(ui.available_width() - icon_space);
                                     ui.label(RichText::new(task.title).strong());
                                     widgets::caption(ui, task.subtitle());
                                 });

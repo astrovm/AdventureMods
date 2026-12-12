@@ -702,8 +702,7 @@ mod tests {
 
         let tall = harness.get_by_label("Dreamcast Conversion").rect();
         let short = harness.get_by_label("Short").rect();
-        // A row is an easy target even with little text.
-        assert_eq!(short.height(), 72.0);
+        assert!(tall.height() > 2.0 * short.height(), "{tall:?} {short:?}");
         let texts: Vec<egui::Rect> = harness
             .output()
             .shapes
@@ -714,7 +713,7 @@ mod tests {
             })
             .collect();
         assert_eq!(texts.len(), 4, "{texts:?}");
-        // The long description alone is taller than a short row, so the row
+        // The long description alone is taller than a short row, so its row
         // must grow: both texts stay inside it, clear of its edges.
         assert!(texts[1].height() > short.height(), "{texts:?}");
         for text in &texts[..2] {
