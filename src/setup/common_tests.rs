@@ -2846,8 +2846,12 @@ fn shadow_rechecks_the_destination_when_a_prefetch_finishes() -> Result<()> {
     let linked = install_mod(&game, &entry, None);
     fs::remove_file(&dest)?;
     fs::remove_dir(&mods)?;
+    prefetch_mod_archive(&game, &entry, None)?;
     symlink(&mine, &mods)?;
     let linked_parent = prefetch_mod_archive(&game, &entry, None);
+    let swapped = install_mod(&game, &entry, None);
+    assert!(swapped.is_err());
+    assert!(!mine.join("reloaded").exists());
     fs::remove_file(&mods)?;
     prefetch_mod_archive(&game, &entry, None)?;
     fs::create_dir(&mods)?;

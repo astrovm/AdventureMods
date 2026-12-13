@@ -2454,3 +2454,133 @@ fn shadow_cli_normalizes_aliases_in_both_setup_modes() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Keep the CLI orchestration test fast. The manager and .NET are already in the
+/// selected client. A failed update check must leave them usable offline.
+#[test]
+fn shadow_cli_uses_its_own_prefix_and_reports_each_step_offline() -> anyhow::Result<()> {
+    use crate::external::{
+        runtime_installer,
+        test_http::{Reply, serve},
+    };
+    use crate::steam::shadow;
+    use crate::test_env::set_var;
+    use std::fs;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    with_test_settings(|settings| {
+        let tmp = tempfile::tempdir()?;
+        let game = tmp.path().join("Games/ShadowRecomp");
+        let steam = tmp.path().join("Steam client");
+        let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+        fs::create_dir_all(&bin)?;
+        fs::write(bin.join("wine64"), "stub")?;
+        fs::create_dir_all(steam.join("config"))?;
+        fs::write(
+            steam.join("config/config.vdf"),
+            r#""InstallConfigStore" {}"#,
+        )?;
+        fs::create_dir_all(steam.join("userdata/72"))?;
+        let manager = game.join(".adventure-mods/manager");
+        fs::create_dir_all(&manager)?;
+        fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+        fs::write(manager.join("SAModManager.exe"), "installed manager")?;
+        let (url, log) = serve(|_| Reply::ok("").status("404 Not Found"));
+        fs::write(
+            manager.join(".adventure-mods-manager-source"),
+            format!("url={url}/manager\n"),
+        )?;
+        let roots = std::slice::from_ref(&steam);
+        shadow::register(&game, shadow::check_setup(&game, roots)?)?;
+        let id = shadow::launch_id(&game)? >> 32;
+        let prefix = steam.join(format!("steamapps/compatdata/{id}/pfx"));
+        for major in [8, 10] {
+            fs::create_dir_all(
+                runtime_installer::windows_desktop_app_dir(&prefix).join(format!("{major}.0.1")),
+            )?;
+        }
+        let originals = [
+            ("HOME", tmp.path().to_path_buf()),
+            (
+                "ADVENTURE_MODS_URL_SA_MOD_MANAGER",
+                format!("{url}/manager").into(),
+            ),
+            (
+                "ADVENTURE_MODS_URL_DOTNET_RELEASES_8",
+                format!("{url}/8").into(),
+            ),
+            (
+                "ADVENTURE_MODS_URL_DOTNET_RELEASES_10",
+                format!("{url}/10").into(),
+            ),
+        ]
+        .map(|(key, value)| {
+            let old = std::env::var_os(key);
+            set_var(key, Some(value));
+            (key, old)
+        });
+        let setup = || -> anyhow::Result<()> {
+            let root = steam.to_str().expect("path");
+            let run = |args: &[&str]| -> anyhow::Result<String> {
+                let mut output = Vec::new();
+                let cli = Cli::try_parse_from(
+                    std::iter::once("adventure-mods").chain(args.iter().copied()),
+                )?;
+                run_with_io(cli, false, &mut output)?;
+                Ok(String::from_utf8(output)?)
+            };
+            let found = run(&["detect", "--steam-library", root])?;
+            assert!(
+                found.contains("Shadow Recompiled: ~/Games/ShadowRecomp"),
+                "{found}"
+            );
+            assert!(found.contains("Keep Steam closed during setup"), "{found}");
+            let text = run(&[
+                "setup",
+                "--game",
+                "shadow",
+                "--mods",
+                "none",
+                "--steam-library",
+                root,
+                "--width",
+                "1280",
+                "--height",
+                "800",
+            ])?;
+            for message in [
+                "Step 1/3: Install .NET Runtime",
+                "Step 2/3: Install SA Mod Manager",
+                "Step 3/3: Install Mods",
+                "Open SA Mod Manager in Steam",
+                "Setup complete!",
+            ] {
+                assert!(text.contains(message), "{text}");
+            }
+            assert!(
+                fs::read_to_string(manager.join("SAManager/Manager.json"))?
+                    .contains("Shadow Recompiled")
+            );
+            assert_eq!(
+                fs::read(manager.join("SAModManager.exe"))?,
+                b"installed manager"
+            );
+            assert!(crate::setup::shadow_profile::is_managed(&game));
+            let restored = run(&["restore", "--game", "shadow"])?;
+            assert!(restored.contains("Restore complete!"), "{restored}");
+            assert!(!restored.contains("steam://validate"));
+            assert!(!crate::setup::shadow_profile::is_managed(&game));
+            assert_eq!(fs::read(game.join("ShadowRecomp"))?, b"\x7fELF");
+            assert_eq!(*settings, Settings::load().expect("settings"));
+            let requests = log.lock().expect("HTTP requests");
+            for expected in ["GET /8", "GET /10", "HEAD /manager"] {
+                assert!(requests.iter().any(|line| line == expected), "{requests:?}");
+            }
+            Ok(())
+        };
+        let result = setup();
+        for (key, old) in originals {
+            set_var(key, old);
+        }
+        result
+    })
+}

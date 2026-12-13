@@ -676,3 +676,35 @@ fn sadx_skips_adx_audio() {
     // 533 MB download that changed nothing.
     assert!(!load_order(GameKind::SADX, None).contains(&"ADX Audio"));
 }
+
+#[test]
+fn shadow_pipeline_rejects_conflicting_files_before_starting_workers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mods = common::recommended_mods_for_game(GameKind::Shadow);
+    let offline = |entry: &ModEntry| ModEntry {
+        source: ModSource::DirectUrl {
+            url: "http://127.0.0.1:1/unexpected",
+        },
+        ..*entry
+    };
+    let reloaded = offline(&mods[0]);
+    let ui = offline(&mods[1]);
+    let mut started = false;
+    let error = install_mods_and_generate_config(
+        tmp.path(),
+        GameKind::Shadow,
+        &[&reloaded, &ui],
+        1280,
+        800,
+        config::LanguageSelection::defaults_for(GameKind::Shadow),
+        &mut |_| {
+            started = true;
+            anyhow::bail!("Unexpected installation")
+        },
+    )
+    .expect_err("conflicting choices");
+    assert!(error.to_string().contains("Shadow Reloaded and UI Fixes"));
+    assert!(!started);
+    assert!(!tmp.path().join("mods").exists());
+    Ok(())
+}

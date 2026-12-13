@@ -156,3 +156,38 @@ fn shadow_preflight_rejects_invalid_profiles_before_steam_setup() -> Result<()> 
     assert!(!profiles.join(".adventure-mods-activation").exists());
     Ok(())
 }
+
+#[test]
+fn shadow_clients_must_be_complete_distinct_and_ready_for_setup() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let game = home.path().join("Shadow");
+    fs::create_dir(&game)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let roots = [home.path().join("Native"), home.path().join("Flatpak")];
+    for root in &roots {
+        fs::create_dir_all(root.join("config"))?;
+        fs::write(root.join("config/config.vdf"), r#""InstallConfigStore" {}"#)?;
+        assert!(!is_client(root));
+        fs::create_dir_all(root.join("userdata/1"))?;
+        assert!(is_client(root));
+        let bin = root.join("steamapps/common/Proton 10.0/files/bin");
+        fs::create_dir_all(&bin)?;
+        fs::write(bin.join("wine64"), "test")?;
+    }
+    let ambiguous = check_setup(&game, &roots).expect_err("two valid clients");
+    assert!(ambiguous.to_string().contains("Choose Steam Folder"));
+    fs::create_dir_all(roots[0].join("logs"))?;
+    let log = File::create(roots[0].join("logs/connection_log.txt"))?;
+    log.lock_shared()?;
+    let busy = check_setup(&game, &roots[..1]).expect_err("running Steam");
+    assert!(busy.to_string().contains("Exit Steam"));
+    drop(log);
+    fs::create_dir_all(roots[0].join("userdata/7"))?;
+    let problem = check_setup(&game, &roots[..1]).expect_err("ambiguous account");
+    assert!(problem.to_string().contains("Check the Steam account"));
+    assert!(format!("{problem:#}").contains("active Steam account"));
+    assert_eq!(check_setup(&game, &roots)?.root, roots[1]);
+    assert!(!game.join("mods").exists());
+    assert!(!roots[1].join("userdata/1/config").exists());
+    Ok(())
+}
