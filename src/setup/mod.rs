@@ -8,5 +8,6 @@ pub mod sa2_config;
 pub mod sadx;
 mod sadx_catalog;
 pub mod sadx_config;
+pub mod shadow_catalog;
 pub mod steps;
 pub mod types;

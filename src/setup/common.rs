@@ -31,8 +31,13 @@ const SA2_MOD_LOADER_URL: &str =
 pub fn resolve_download_url(source: &ModSource) -> Result<String> {
     match source {
         ModSource::GameBananaItem { item_type, item_id } => {
-            resolve_gamebanana_item_url(item_type, *item_id)
+            resolve_gamebanana_item(item_type, *item_id, None).map(|(url, _)| url)
         }
+        ModSource::GameBananaVariant {
+            item_type,
+            item_id,
+            tag,
+        } => resolve_gamebanana_item(item_type, *item_id, Some(tag)).map(|(url, _)| url),
         ModSource::DirectUrl { url } => Ok(rewrite_direct_url(url)),
     }
 }
@@ -58,19 +63,19 @@ pub(crate) fn env_or_default(var: &str, default: &'static str) -> String {
     std::env::var(var).unwrap_or_else(|_| default.to_string())
 }
 
-/// Query the GameBanana Core API for the latest file of an item and return its download URL.
-fn resolve_gamebanana_item_url(item_type: &str, item_id: u32) -> Result<String> {
-    resolve_gamebanana_item(item_type, item_id).map(|(url, _)| url)
-}
-
 /// How many bytes installing `mod_entry` downloads, if the source says.
 ///
 /// Must be called from a blocking thread (e.g. `std::thread::spawn`).
 pub fn mod_download_size(mod_entry: &ModEntry) -> Result<Option<u64>> {
     match &mod_entry.source {
         ModSource::GameBananaItem { item_type, item_id } => {
-            resolve_gamebanana_item(item_type, *item_id).map(|(_, size)| size)
+            resolve_gamebanana_item(item_type, *item_id, None).map(|(_, size)| size)
         }
+        ModSource::GameBananaVariant {
+            item_type,
+            item_id,
+            tag,
+        } => resolve_gamebanana_item(item_type, *item_id, Some(tag)).map(|(_, size)| size),
         ModSource::DirectUrl { url } => download::remote_size(&rewrite_direct_url(url)),
     }
 }
@@ -83,9 +88,15 @@ pub fn is_mod_installed(game_path: &Path, mod_entry: &ModEntry) -> bool {
 }
 
 /// The latest file of a GameBanana item: its download URL and size in bytes.
-fn resolve_gamebanana_item(item_type: &str, item_id: u32) -> Result<(String, Option<u64>)> {
+fn resolve_gamebanana_item(
+    item_type: &str,
+    item_id: u32,
+    tag: Option<&str>,
+) -> Result<(String, Option<u64>)> {
     let (url, dl_base) = gamebanana_item_urls(item_type, item_id);
-    download::block_on(fetch_gamebanana_item(&url, &dl_base, item_type, item_id))?
+    download::block_on(fetch_gamebanana_item(
+        &url, &dl_base, item_type, item_id, tag,
+    ))?
 }
 
 /// The Core API URL listing an item's files, and the base its downloads use.
@@ -105,6 +116,7 @@ async fn fetch_gamebanana_item(
     dl_base: &str,
     item_type: &str,
     item_id: u32,
+    tag: Option<&str>,
 ) -> Result<(String, Option<u64>)> {
     let body = download::client()
         .get(url)
@@ -129,6 +141,14 @@ async fn fetch_gamebanana_item(
 
     let (latest_id, size) = files
         .values()
+        .filter(|file| {
+            tag.is_none_or(|tag| {
+                file["_sFile"].as_str().is_some_and(|name| {
+                    name.split(['_', '.', '-'])
+                        .any(|part| part.eq_ignore_ascii_case(tag))
+                })
+            })
+        })
         .filter_map(|v| {
             let id = v.get("_idRow").and_then(|id| id.as_u64())?;
             Some((id, v.get("_nFilesize").and_then(|size| size.as_u64())))
@@ -584,10 +604,10 @@ fn fetch_cached_archive(
     Ok(archive_path)
 }
 
-/// Archives the prefetch finished, by game folder and mod slug, with the URL
+/// Archives the prefetch finished, by game folder, mod slug and source, with the URL
 /// they came from and whether the install records a remote validator.
 type PrefetchedArchives =
-    std::collections::HashMap<(std::path::PathBuf, &'static str), (String, bool)>;
+    std::collections::HashMap<(std::path::PathBuf, &'static str, ModSource), (String, bool)>;
 
 fn prefetched_archives() -> &'static std::sync::Mutex<PrefetchedArchives> {
     static PREFETCHED: std::sync::OnceLock<std::sync::Mutex<PrefetchedArchives>> =
@@ -602,7 +622,7 @@ fn take_prefetched_archive(game_path: &Path, mod_entry: &ModEntry) -> Option<(St
     prefetched_archives()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&(game_path.to_path_buf(), mod_entry.slug))
+        .remove(&(game_path.to_path_buf(), mod_entry.slug, mod_entry.source))
         .filter(|(url, _)| cached_archive_path(url).is_file())
 }
 
@@ -623,7 +643,7 @@ pub fn prefetch_mod_archive(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
-                (game_path.to_path_buf(), mod_entry.slug),
+                (game_path.to_path_buf(), mod_entry.slug, mod_entry.source),
                 (url, check_remote_validator),
             );
     }
@@ -1164,7 +1184,10 @@ macro_rules! recommended_mods_tests {
         fn mod_sources_valid() {
             for m in RECOMMENDED_MODS {
                 match &m.source {
-                    ModSource::GameBananaItem { item_type, item_id } => {
+                    ModSource::GameBananaItem { item_type, item_id }
+                    | ModSource::GameBananaVariant {
+                        item_type, item_id, ..
+                    } => {
                         assert!(
                             !item_type.is_empty(),
                             "Mod '{}' has empty item_type",
@@ -1190,7 +1213,10 @@ macro_rules! recommended_mods_tests {
             let sources: HashSet<String> = RECOMMENDED_MODS
                 .iter()
                 .map(|m| match &m.source {
-                    ModSource::GameBananaItem { item_type, item_id } => {
+                    ModSource::GameBananaItem { item_type, item_id }
+                    | ModSource::GameBananaVariant {
+                        item_type, item_id, ..
+                    } => {
                         format!("gamebanana:{item_type}/{item_id}")
                     }
                     ModSource::DirectUrl { url } => url.to_string(),

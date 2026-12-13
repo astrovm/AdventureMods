@@ -2682,3 +2682,35 @@ fn steam_config_lets_setup_continue_once_the_prefix_is_ready() {
     assert!(status.ready, "{}", status.message);
     assert!(can_continue_from_steam_config(&game));
 }
+
+#[test]
+fn gamebanana_variants_filter_by_exact_tag_before_finding_the_latest_file() -> anyhow::Result<()> {
+    use crate::external::test_http::{Reply, serve};
+    use crate::test_env::set_var;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _guard = crate::test_env::lock();
+    let (base, _) = serve(|_| {
+        Reply::ok(
+            r#"[{
+        "1":{"_idRow":1,"_sFile":"flashbacks_16x10.zip","_nFilesize":1},
+        "2":{"_idRow":2,"_sFile":"flashbacks_16X10_abcdef.zip","_nFilesize":2048},
+        "3":{"_idRow":3,"_sFile":"flashbacks_4x3.zip","_nFilesize":3},
+        "4":{"_idRow":4,"_sFile":"flashbacks_16x100.zip","_nFilesize":4},
+        "5":{"_idRow":5}
+    }]"#,
+        )
+    });
+    let var = "ADVENTURE_MODS_GAMEBANANA_API_BASE";
+    let old = std::env::var_os(var);
+    set_var(var, Some(format!("{base}/files?fields=Files")));
+    let entry = &super::super::shadow_catalog::RECOMMENDED_MODS[5];
+    let deck = super::super::shadow_catalog::for_display(entry, 1280, 800);
+    let url = resolve_download_url(&deck.source);
+    let size = mod_download_size(deck);
+    let missing = resolve_download_url(&entry.source);
+    set_var(var, old);
+    assert!(url?.ends_with("/2"));
+    assert_eq!(size?, Some(2048));
+    assert!(missing.is_err());
+    Ok(())
+}

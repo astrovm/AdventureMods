@@ -1,9 +1,16 @@
 /// Source for downloading a mod.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ModSource {
     /// Look up the latest file for a GameBanana item via the Core API and download it.
     GameBananaItem {
         item_type: &'static str,
         item_id: u32,
+    },
+    /// Latest release whose filename includes a specific tag (e.g. "16x10").
+    GameBananaVariant {
+        item_type: &'static str,
+        item_id: u32,
+        tag: &'static str,
     },
     DirectUrl {
         url: &'static str,
