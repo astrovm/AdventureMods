@@ -183,9 +183,21 @@ jobs:
           - arch: aarch64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.variant.runner }}
+    # The image has the Freedesktop runtime and SDK in /var/lib/flatpak, and
+    # flatpak-builder --install-deps-from updates them on every build (the
+    # action has no input to stop it). An update renames the old deployment,
+    # a directory of an image layer. On an overlayfs with redirect_dir off,
+    # that rename fails with "Invalid cross-device link" (EXDEV, see
+    # https://docs.kernel.org/filesystems/overlayfs.html#renaming-directories),
+    # and the build stops before it compiles anything. It failed that way on
+    # an AWS-hosted runner, never on an Azure-hosted one. A new named volume
+    # gets a copy of the image's /var/lib/flatpak on the host's own file
+    # system, where the renames work, and the runtime stays preinstalled.
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
+      volumes:
+        - flatpak-installation:/var/lib/flatpak
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
