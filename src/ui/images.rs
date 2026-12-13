@@ -19,11 +19,12 @@ const MAX_WORKERS: usize = 4;
 /// burst of them would stutter the frame on slower GPUs.
 const MAX_UPLOADS_PER_FRAME: usize = 2;
 
-/// Resource path of a game's Steam header image.
+/// Resource path of a game's cover.
 pub fn cover_resource(kind: GameKind) -> &'static str {
     match kind {
         GameKind::SADX => "/io/github/astrovm/AdventureMods/resources/covers/sadx.jpg",
         GameKind::SA2 => "/io/github/astrovm/AdventureMods/resources/covers/sa2.jpg",
+        GameKind::Shadow => "/io/github/astrovm/AdventureMods/resources/covers/shadow.png",
     }
 }
 
@@ -370,7 +371,7 @@ mod tests {
 
     #[test]
     fn every_catalog_picture_and_cover_is_bundled() {
-        for kind in [GameKind::SADX, GameKind::SA2] {
+        for kind in GameKind::ALL {
             assert!(asset(cover_resource(kind)).is_some());
             for mod_entry in crate::setup::common::recommended_mods_for_game(kind) {
                 for picture in mod_entry.pictures {

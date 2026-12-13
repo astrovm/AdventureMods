@@ -199,7 +199,7 @@ fn mod_loader_url_uses_override() {
     }
 
     assert_eq!(
-        mod_loader_url(GameKind::SA2),
+        mod_loader(GameKind::SA2).expect("SA2 loader").1,
         "http://127.0.0.1:4010/sa2-loader.7z"
     );
 
@@ -2712,5 +2712,34 @@ fn gamebanana_variants_filter_by_exact_tag_before_finding_the_latest_file() -> a
     assert!(url?.ends_with("/2"));
     assert_eq!(size?, Some(2048));
     assert!(missing.is_err());
+    Ok(())
+}
+
+#[test]
+fn shadow_uses_no_launcher_swaps_or_loader_dlls() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path();
+    let kind = GameKind::Shadow;
+    for exe in ["Launcher.exe", "Sonic Adventure DX.exe", "ShadowRecomp"] {
+        std::fs::write(game.join(exe), "existing")?;
+    }
+    install_mod_loader(game, kind, None)?;
+    install_loader_dll(game, kind)?;
+    assert!(!game.join("mods").exists());
+    assert!(!is_mod_manager_fully_installed(game, kind));
+    let dir = shadow::manager_dir(game);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("SAModManager.exe"), "manager")?;
+    assert!(is_mod_manager_fully_installed(game, kind));
+    for exe in ["Launcher.exe", "Sonic Adventure DX.exe", "ShadowRecomp"] {
+        assert_eq!(std::fs::read_to_string(game.join(exe))?, "existing");
+    }
+    let invalid = Game {
+        kind,
+        path: game.to_path_buf(),
+    };
+    assert!(!is_step_complete(StepId::SteamConfig, &invalid));
+    assert!(!can_continue_from_steam_config(&invalid));
+    assert_eq!(steam_config_message(&invalid), shadow::folder_hint());
     Ok(())
 }

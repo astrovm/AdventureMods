@@ -85,6 +85,7 @@ impl SubtitleLanguage {
                 SubtitleLanguage::Spanish,
                 SubtitleLanguage::German,
             ],
+            GameKind::Shadow => &[],
             GameKind::SA2 => &[
                 SubtitleLanguage::English,
                 SubtitleLanguage::German,
@@ -146,6 +147,7 @@ pub fn subtitle_settings_key(game_kind: GameKind) -> &'static str {
     match game_kind {
         GameKind::SADX => "sadx-subtitle-language",
         GameKind::SA2 => "sa2-subtitle-language",
+        GameKind::Shadow => "shadow-subtitle-language",
     }
 }
 
@@ -153,6 +155,7 @@ pub fn voice_settings_key(game_kind: GameKind) -> &'static str {
     match game_kind {
         GameKind::SADX => "sadx-voice-language",
         GameKind::SA2 => "sa2-voice-language",
+        GameKind::Shadow => "shadow-voice-language",
     }
 }
 
@@ -160,6 +163,7 @@ pub fn mods_settings_key(game_kind: GameKind) -> &'static str {
     match game_kind {
         GameKind::SADX => "sadx-mods",
         GameKind::SA2 => "sa2-mods",
+        GameKind::Shadow => "shadow-mods",
     }
 }
 
@@ -194,7 +198,7 @@ pub fn app_settings() -> Option<Settings> {
     Settings::load()
 }
 
-/// Steam libraries the user granted access to through the folder picker.
+/// Steam libraries and native game folders granted through the folder picker.
 pub fn load_extra_library_paths(settings: Option<&Settings>) -> Vec<PathBuf> {
     settings
         .map(|settings| {
@@ -341,7 +345,16 @@ impl Default for DebugSettings {
 // --- Shared file writers ---
 
 pub fn write_manager_json(game_path: &Path, game_kind: GameKind) -> Result<()> {
-    let wine_path = linux_to_wine_path(game_path);
+    let (dir, wine_path) = if game_kind == GameKind::Shadow {
+        let dir = crate::steam::shadow::manager_dir(game_path).join("SAManager");
+        let host = crate::steam::shadow::host_path(game_path);
+        (
+            dir,
+            linux_to_wine_path(&host).trim_end_matches('\\').to_owned(),
+        )
+    } else {
+        (game_path.join("SAManager"), linux_to_wine_path(game_path))
+    };
     let manager = ManagerJson {
         settings_version: 3,
         current_set_game: 0,
@@ -369,10 +382,31 @@ pub fn write_manager_json(game_path: &Path, game_kind: GameKind) -> Result<()> {
         use_software_rendering: true,
     };
 
-    let dir = game_path.join("SAManager");
     std::fs::create_dir_all(&dir)?;
-    let json = serde_json::to_string_pretty(&manager)?;
-    std::fs::write(dir.join("Manager.json"), json).context("Failed to write Manager.json")
+    let path = dir.join("Manager.json");
+    let mut json = serde_json::to_value(&manager)?;
+    if game_kind == GameKind::Shadow && path.try_exists()? {
+        // The portable manager can be customized after the first run. Keep
+        // its other games, theme and update preferences when the folder moves.
+        let mut previous: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let games = previous["GameEntries"]
+            .as_array_mut()
+            .context("Invalid GameEntries in Manager.json")?;
+        let entry = &json["GameEntries"][0];
+        if let Some(index) = games.iter().position(|game| game["Type"] == entry["Type"]) {
+            games[index]["Directory"] = entry["Directory"].clone();
+            games[index]["Executable"] = entry["Executable"].clone();
+            previous["CurrentSetGame"] = index.into();
+        } else {
+            games.insert(0, entry.clone());
+            previous["CurrentSetGame"] = 0.into();
+        }
+        json = previous;
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut temp, &json)?;
+    temp.persist(path).context("Failed to write Manager.json")?;
+    Ok(())
 }
 
 pub fn write_profiles_json(game_path: &Path, rel_dir: &str) -> Result<()> {
@@ -442,6 +476,17 @@ pub fn generate_config(
             height,
             language_selection,
         ),
+        GameKind::Shadow => {
+            let selected = selected_mods
+                .iter()
+                .filter_map(|entry| entry.dir_name)
+                .collect::<Vec<_>>();
+            let catalog = super::shadow_catalog::RECOMMENDED_MODS
+                .iter()
+                .filter_map(|entry| entry.dir_name)
+                .collect::<Vec<_>>();
+            super::shadow_profile::apply(game_path, &selected, &catalog)
+        }
         GameKind::SA2 => super::sa2_config::generate_sa2_config(
             game_path,
             selected_mods,

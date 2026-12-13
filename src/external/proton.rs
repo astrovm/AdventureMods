@@ -504,6 +504,12 @@ fn steam_libraries(steam_root: &Path, game_steamapps: &Path) -> Vec<PathBuf> {
     dedupe_paths(libraries)
 }
 
+/// A non-Steam shortcut has no library of its own.
+pub(crate) fn has_proton_10(steam_root: &Path) -> bool {
+    let libraries = steam_libraries(steam_root, &steam_root.join("steamapps"));
+    !find_tool_dirs("proton_10", &libraries, &[]).is_empty()
+}
+
 /// Every installed build Steam could mean by `name`, best match first.
 fn find_tool_dirs(name: &str, libraries: &[PathBuf], tool_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let name = name.trim();

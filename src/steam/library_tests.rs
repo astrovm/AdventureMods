@@ -853,6 +853,7 @@ fn make_steam_library(root: &Path, kind: GameKind) -> PathBuf {
     let exe = match kind {
         GameKind::SADX => "Sonic Adventure DX.exe",
         GameKind::SA2 => "sonic2app.exe",
+        GameKind::Shadow => "ShadowRecomp",
     };
     std::fs::write(game_dir.join(exe), "").unwrap();
     game_dir
@@ -1188,14 +1189,14 @@ fn only_a_game_that_is_nowhere_is_logged_as_not_found() {
     let text = format!(
         "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" \"apps\" {{ \"{}\" \"0\" }} }} }}",
         library.display(),
-        GameKind::SA2.app_id()
+        GameKind::SA2.app_id().expect("Steam game")
     );
     let only_sa2 = vdf::parse(&text).unwrap();
     // SADX is listed too, but on a drive that is not there.
     let text = format!(
         "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" \"apps\" {{ \"{}\" \"0\" }} }} }}",
         unmounted.display(),
-        GameKind::SADX.app_id()
+        GameKind::SADX.app_id().expect("Steam game")
     );
     let unmounted_sadx = vdf::parse(&text).unwrap();
     let not_found = |kind: GameKind| format!("{} not found", kind.name());
@@ -1734,9 +1735,9 @@ fn a_granted_steam_folder_lists_the_other_libraries() {
         format!(
             "\"libraryfolders\"\n{{\n\"0\"\n{{\n\"path\" \"{}\"\n\"apps\"\n{{\n\"{}\" \"0\"\n}}\n}}\n\"1\"\n{{\n\"path\" \"{}\"\n\"apps\"\n{{\n\"{}\" \"0\"\n}}\n}}\n}}\n",
             steam.display(),
-            GameKind::SADX.app_id(),
+            GameKind::SADX.app_id().expect("Steam game"),
             other.display(),
-            GameKind::SA2.app_id()
+            GameKind::SA2.app_id().expect("Steam game")
         ),
     )
     .unwrap();
@@ -1801,7 +1802,10 @@ fn detect_games_trusts_app_manifests_over_stale_library_lists() {
     let sa2 = make_steam_library(&native, GameKind::SA2);
     for kind in [GameKind::SADX, GameKind::SA2] {
         std::fs::write(
-            native.join(format!("steamapps/appmanifest_{}.acf", kind.app_id())),
+            native.join(format!(
+                "steamapps/appmanifest_{}.acf",
+                kind.app_id().expect("Steam game")
+            )),
             "\"AppState\" {}",
         )
         .unwrap();
@@ -1860,7 +1864,10 @@ fn write_app_manifest(library: &Path, kind: GameKind) {
     let steamapps = library.join("steamapps");
     std::fs::create_dir_all(&steamapps).unwrap();
     std::fs::write(
-        steamapps.join(format!("appmanifest_{}.acf", kind.app_id())),
+        steamapps.join(format!(
+            "appmanifest_{}.acf",
+            kind.app_id().expect("Steam game")
+        )),
         "\"AppState\" {}",
     )
     .unwrap();

@@ -64,6 +64,7 @@ struct GameCard {
     /// A snap can't open the Steam folder, so a game it can't find may still
     /// be installed.
     steam_blocked: bool,
+    offer_flatpak: bool,
 }
 
 impl GameCard {
@@ -75,6 +76,11 @@ impl GameCard {
         let mut card = Self {
             kind,
             state,
+            offer_flatpak: kind == GameKind::Shadow
+                && !options.iter().any(|option| {
+                    crate::steam::shadow::host_path(option.path())
+                        .ends_with(crate::steam::shadow::FLATPAK_DATA)
+                }),
             options,
             selected,
             modded: false,
@@ -99,7 +105,8 @@ impl GameCard {
             .map(|option| option.path().to_path_buf());
         let accessible = accessible.as_deref();
         self.modded = accessible.is_some_and(|path| restore::is_modded(path, self.kind));
-        self.steam_repair = accessible.is_some_and(restore::needs_steam_repair);
+        self.steam_repair =
+            self.kind != GameKind::Shadow && accessible.is_some_and(restore::needs_steam_repair);
     }
 
     fn selected_option(&self) -> Option<&GameInstallOption> {
@@ -110,6 +117,7 @@ impl GameCard {
     /// buttons don't already say.
     fn note(&self) -> Option<&'static str> {
         match self.selected_option() {
+            None if self.kind == GameKind::Shadow => Some(crate::steam::shadow::folder_hint()),
             None if self.steam_blocked => None,
             None => Some(tr!("Install it in Steam, then scan again.")),
             Some(GameInstallOption::Detected(_)) if self.steam_repair => Some(tr!(
@@ -169,6 +177,9 @@ impl GameCard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WelcomeAction {
     SetUp(Game),
+    ChooseShadowFolder,
+    ChooseShadowFlatpak,
+    GetShadow,
     GrantAccess(PathBuf),
     VerifyInSteam(GameKind),
     ConfirmRestore(GameKind, PathBuf),
@@ -407,11 +418,30 @@ impl WelcomeScreen {
                 }
             });
         }
-        // Actions exist only for a selected install.
+        // A native game can live anywhere, even outside Steam libraries.
+        if card.kind == GameKind::Shadow && card.options.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let choose =
+                    widgets::button_sized(ui, tr!("Choose Folder"), ButtonKind::Suggested, 220.0);
+                if std::mem::take(&mut self.focus_first) {
+                    choose.request_focus();
+                }
+                if choose.clicked() {
+                    action = Some(WelcomeAction::ChooseShadowFolder);
+                }
+                if widgets::button(ui, tr!("Choose Flatpak Folder"), ButtonKind::Normal).clicked() {
+                    action = Some(WelcomeAction::ChooseShadowFlatpak);
+                }
+                if widgets::button(ui, tr!("Get Shadow Recompiled"), ButtonKind::Normal).clicked() {
+                    action = Some(WelcomeAction::GetShadow);
+                }
+            });
+        }
         if let (Some((primary, secondary)), Some(option)) = (card.actions(), card.selected_option())
         {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let response = widgets::button_sized(ui, primary, ButtonKind::Suggested, 220.0)
                     .on_hover_text(display_path(option.path()));
                 if std::mem::take(&mut self.focus_first) {
@@ -424,6 +454,17 @@ impl WelcomeScreen {
                     && widgets::button_sized(ui, secondary, ButtonKind::Normal, 160.0).clicked()
                 {
                     action = card.secondary_action();
+                }
+                if card.kind == GameKind::Shadow
+                    && widgets::button(ui, tr!("Choose Folder"), ButtonKind::Normal).clicked()
+                {
+                    action = Some(WelcomeAction::ChooseShadowFolder);
+                }
+                if card.offer_flatpak
+                    && widgets::button(ui, tr!("Choose Flatpak Folder"), ButtonKind::Normal)
+                        .clicked()
+                {
+                    action = Some(WelcomeAction::ChooseShadowFlatpak);
                 }
             });
         }
@@ -504,10 +545,13 @@ fn paint_tile(
         } else {
             170.0 + 85.0 * selected.max(highlight)
         };
-        egui::Image::new(&texture)
-            .corner_radius(radius)
-            .tint(Color32::from_gray(light as u8))
-            .paint_at(ui, rect);
+        paint_cover(
+            ui,
+            rect,
+            &texture,
+            card.kind,
+            Color32::from_gray(light as u8),
+        );
     }
     if selected > 0.0 {
         painter.rect_stroke(
@@ -516,6 +560,38 @@ fn paint_tile(
             egui::Stroke::new(3.0, theme::ACCENT_BRIGHT.gamma_multiply(selected)),
             egui::StrokeKind::Outside,
         );
+    }
+}
+
+/// The Linux installer supplies square art. Crop it like a Steam header and
+/// draw the title at the current display scale so it stays sharp on the Deck.
+pub(super) fn paint_cover(
+    ui: &Ui,
+    rect: egui::Rect,
+    texture: &egui::TextureHandle,
+    kind: GameKind,
+    tint: Color32,
+) {
+    egui::Image::new(texture)
+        .uv(cover_uv(texture.aspect_ratio(), rect.aspect_ratio()))
+        .corner_radius(14)
+        .tint(tint)
+        .paint_at(ui, rect);
+    if kind == GameKind::Shadow {
+        let center = rect.left_center() + Vec2::new(rect.width() * 0.69, 0.0);
+        for (line, offset, size) in [("SHADOW", -0.065, 0.104), ("RECOMPILED", 0.15, 0.062)] {
+            let font = theme::font(ui.ctx(), rect.width() * size, theme::heavy());
+            let pos = center + Vec2::new(0.0, rect.height() * offset);
+            ui.painter().text(
+                pos + Vec2::splat(2.0),
+                egui::Align2::CENTER_CENTER,
+                line,
+                font.clone(),
+                Color32::BLACK,
+            );
+            ui.painter()
+                .text(pos, egui::Align2::CENTER_CENTER, line, font, tint);
+        }
     }
 }
 
@@ -560,7 +636,7 @@ fn inaccessible_alert(inaccessible: &[InaccessibleGame]) -> Option<String> {
 }
 
 fn build_game_cards(result: &DetectionResult) -> Vec<GameCard> {
-    [GameKind::SADX, GameKind::SA2]
+    GameKind::ALL
         .into_iter()
         .map(|kind| {
             let mut options: Vec<GameInstallOption> = result
@@ -698,7 +774,8 @@ mod tests {
             ..Default::default()
         });
 
-        assert_eq!(cards.len(), 2);
+        assert_eq!(cards.len(), 3);
+        assert_eq!(cards[2].state, CardState::Missing);
         assert_eq!(cards[0].state, CardState::Missing);
         assert_eq!(cards[1].state, CardState::Detected);
         assert_eq!(

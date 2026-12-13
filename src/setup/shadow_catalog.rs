@@ -1,6 +1,7 @@
 //! Shadow Recompiled mods. The native loader uses directory names in profile order.
 use super::types::{ModEntry, ModLink, ModPreset, ModSource};
-use crate::tr_noop;
+use crate::{tr_noop, trf};
+use anyhow::bail;
 
 macro_rules! shadow_mod {
     ($name:literal, $slug:literal, $dir:literal, $id:literal, $image:literal, $description:expr) => {
@@ -143,6 +144,36 @@ pub const PRESETS: &[ModPreset] = &[
         ],
     },
 ];
+
+/// Reloaded includes the model fixes and replaces HUD, stage select, camera
+/// and English text files that the other four mods would also replace.
+pub fn conflicts(left: &ModEntry, right: &ModEntry) -> bool {
+    let overlaps = |slug: &str| {
+        matches!(
+            slug,
+            "ui-fixes"
+                | "model-fixes"
+                | "a-rank-stars-fix"
+                | "adventure-camera"
+                | "shadow-retranslated"
+        )
+    };
+    (left.slug == "shadow-reloaded" && overlaps(right.slug))
+        || (right.slug == "shadow-reloaded" && overlaps(left.slug))
+}
+
+pub fn check_selection(mods: &[&ModEntry]) -> anyhow::Result<()> {
+    for (index, entry) in mods.iter().enumerate() {
+        if let Some(other) = mods[..index].iter().find(|other| conflicts(entry, other)) {
+            bail!(trf!(
+                "{first} and {second} replace the same files. Choose one or use a preset.",
+                first = other.name,
+                second = entry.name
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Pick the nearest available aspect ratio, including nonstandard widths such
 /// as 3440x1440. With no display information, keep the catalog's 16:9 default.

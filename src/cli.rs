@@ -11,9 +11,10 @@ use crate::banner;
 use crate::external::runtime_installer;
 use crate::path_display::display_path;
 use crate::setup::steps::{self, SetupAction};
-use crate::setup::{common, config as setup_config, pipeline, sadx};
+use crate::setup::{common, config as setup_config, pipeline, sadx, shadow_catalog};
 use crate::steam::game::{Game, GameKind};
 use crate::steam::library::{self, DetectionResult};
+use crate::steam::shadow;
 use crate::{i18n, tr, trf};
 
 struct CliOutput<'a> {
@@ -148,8 +149,8 @@ impl Prompt for TerminalPrompt {
 #[command(
     name = "adventure-mods",
     version = env!("CARGO_PKG_VERSION"),
-    about = "The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux",
-    long_about = "The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux. Finds your Steam installs, downloads community mods, and handles mod managers, runtimes, resolution, load order, and language settings so you can play right away. Run without a subcommand to launch the GUI."
+    about = "Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux",
+    long_about = "Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux. Finds your Steam installs, downloads community mods, and handles mod managers, runtimes, resolution, load order, and language settings so you can play right away. Run without a subcommand to launch the GUI."
 )]
 pub struct Cli {
     #[arg(long, help = "Disable colored CLI output")]
@@ -161,29 +162,26 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    #[command(
-        about = "Detect supported Steam installs, their Proton status and inaccessible Steam libraries"
-    )]
+    #[command(about = "Detect supported games, Steam libraries and Proton status")]
     Detect(DetectArgs),
     #[command(about = "List presets and recommended mods for a game")]
     ListMods {
-        #[arg(long, help = "Game to inspect: sadx or sa2")]
+        #[arg(long, help = "Game to inspect: sadx, sa2 or shadow")]
         game: String,
     },
     #[command(about = "Run game setup in interactive or fully specified CLI mode")]
     Setup(SetupArgs),
-    #[command(about = "Undo setup so Steam starts the unmodded game (downloaded mods are kept)")]
+    #[command(
+        about = "Undo setup or restore the previous Shadow mod selection. Keep downloaded mods."
+    )]
     Restore(RestoreArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct RestoreArgs {
-    #[arg(long, help = "Game to restore: sadx or sa2")]
+    #[arg(long, help = "Game to restore: sadx, sa2 or shadow")]
     pub game: String,
-    #[arg(
-        long,
-        help = "Override Steam detection with an explicit game install path"
-    )]
+    #[arg(long, help = "Select the game folder manually")]
     pub game_path: Option<PathBuf>,
     #[command(flatten)]
     pub detect: DetectArgs,
@@ -206,13 +204,16 @@ pub struct DetectArgs {
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
-    #[arg(long, help = "Game to set up: sadx or sa2")]
+    #[arg(long, help = "Game to set up: sadx, sa2 or shadow")]
     pub game: Option<String>,
-    #[arg(long, help = "Comma-separated mod slugs to install")]
+    #[arg(
+        long,
+        help = "Comma-separated mod slugs, or none for a Shadow manager without catalog mods"
+    )]
     pub mods: Option<String>,
-    #[arg(long, help = "Named preset to install (SADX only)")]
+    #[arg(long, help = "Named preset to install (SADX and Shadow Recompiled)")]
     pub preset: Option<String>,
-    #[arg(long, help = "Install all recommended mods for the selected game")]
+    #[arg(long, help = "Install all recommended mods for SADX or SA2")]
     pub all_mods: bool,
     #[arg(
         long,
@@ -221,14 +222,11 @@ pub struct SetupArgs {
     pub subtitle_language: Option<String>,
     #[arg(long, help = "Voice language: japanese or english")]
     pub voice_language: Option<String>,
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..), help = "Override generated render width")]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..), help = "Screen width for game settings or Shadow mod downloads")]
     pub width: Option<u32>,
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..), help = "Override generated render height")]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..), help = "Screen height for game settings or Shadow mod downloads")]
     pub height: Option<u32>,
-    #[arg(
-        long,
-        help = "Override Steam detection with an explicit game install path"
-    )]
+    #[arg(long, help = "Select the game folder manually")]
     pub game_path: Option<PathBuf>,
     #[command(flatten)]
     pub detect: DetectArgs,
@@ -346,10 +344,12 @@ fn run_restore(args: RestoreArgs, out: &mut CliOutput) -> Result<()> {
     for change in &report.changes {
         out.writeln(&format!("  {change}"))?;
     }
-    if report.needs_steam_verify {
+    if report.needs_steam_verify
+        && let Some(uri) = crate::setup::restore::steam_verify_uri(game_kind)
+    {
         out.writeln(&trf!(
             "The game was converted to the 2004 version. Verify its files in Steam to get the Steam version back: {uri}",
-            uri = crate::setup::restore::steam_verify_uri(game_kind)
+            uri = uri
         ))?;
     }
     out.success(tr!("Restore complete!"))?;
@@ -402,12 +402,21 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
             (w.unwrap_or(dw), h.unwrap_or(dh))
         }
     };
+    let selected_mods: Vec<_> = selected_mods
+        .into_iter()
+        .map(|entry| shadow_catalog::for_display(entry, width, height))
+        .collect();
     let language_selection = resolve_setup_languages(
         &args,
         game_kind,
         rich_prompts.then_some(&prompt as &dyn Prompt),
     )?;
 
+    if game_kind == GameKind::Shadow {
+        shadow_catalog::check_selection(&selected_mods)?;
+        shadow::check_setup(&game_path)?;
+        out.writeln(shadow::setup_message())?;
+    }
     if rich_prompts {
         let summary = SetupSummary {
             game_kind,
@@ -448,11 +457,16 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
         let result = (|| -> Result<()> {
             for (offset, action) in actions.into_iter().enumerate() {
                 let step_index = offset + 1;
-                let label = action.cli_title();
+                let label =
+                    if action == SetupAction::InstallModManager && game_kind == GameKind::Shadow {
+                        tr!("Install SA Mod Manager")
+                    } else {
+                        action.cli_title()
+                    };
                 match action {
                     SetupAction::InstallDotnet => {
                         run_setup_step(out, step_index, total_steps, label, || {
-                            runtime_installer::install_runtimes(&game_path, game_kind.app_id())
+                            runtime_installer::install_for_game(&game_path, game_kind)
                         })?;
                     }
                     SetupAction::ConvertSteam => {
@@ -478,7 +492,11 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
         stop_prefetch.store(true, std::sync::atomic::Ordering::Relaxed);
         result
     })?;
-    persist_cli_language_selection(game_kind, language_selection);
+    if game_kind == GameKind::Shadow {
+        out.writeln(shadow::finish_message())?;
+    } else {
+        persist_cli_language_selection(game_kind, language_selection);
+    }
 
     out.success(tr!("Setup complete!"))?;
     Ok(())
@@ -755,6 +773,14 @@ fn resolve_setup_languages(
     game_kind: GameKind,
     prompt: Option<&dyn Prompt>,
 ) -> Result<setup_config::LanguageSelection> {
+    if game_kind == GameKind::Shadow {
+        ensure!(
+            args.subtitle_language.is_none() && args.voice_language.is_none(),
+            "{}",
+            tr!("Choose the language in Shadow Recompiled itself.")
+        );
+        return Ok(setup_config::LanguageSelection::defaults_for(game_kind));
+    }
     let mut selection =
         setup_config::load_language_selection(setup_config::app_settings().as_ref(), game_kind);
 
@@ -816,7 +842,7 @@ fn resolve_game_kind_rich(
     }
 
     if args.game_path.is_some() {
-        let options = [GameKind::SADX, GameKind::SA2];
+        let options = GameKind::ALL;
         let labels: Vec<String> = options.iter().map(|g| g.name().to_string()).collect();
         let selection = prompt.select(tr!("Select game"), &labels, 0)?;
         return Ok(options[selection]);
@@ -899,6 +925,11 @@ fn resolve_setup_mods_from_flags(
         bail!(tr!("Cannot use --all-mods with --mods"));
     }
     if args.all_mods {
+        ensure!(
+            game_kind != GameKind::Shadow,
+            "{}",
+            tr!("Some Shadow mods conflict. Use --preset or --mods instead of --all-mods.")
+        );
         return Ok(Some(
             common::recommended_mods_for_game(game_kind)
                 .iter()
@@ -920,6 +951,9 @@ fn resolve_setup_mods_from_flags(
 }
 
 fn resolve_mods_flag(game_kind: GameKind, mods: &str) -> Result<Vec<&'static common::ModEntry>> {
+    if game_kind == GameKind::Shadow && mods.trim().eq_ignore_ascii_case("none") {
+        return Ok(vec![]);
+    }
     parse_mods_flag(mods)?
         .into_iter()
         .map(|identifier| resolve_mod_identifier(game_kind, identifier))
@@ -960,6 +994,7 @@ fn game_kind_arg(game_kind: GameKind) -> &'static str {
     match game_kind {
         GameKind::SADX => "sadx",
         GameKind::SA2 => "sa2",
+        GameKind::Shadow => "shadow",
     }
 }
 
@@ -1012,14 +1047,20 @@ fn resolve_setup_mods_rich(
             )
         })
         .collect();
-    let defaults = vec![true; items.len()];
+    let defaults = if game_kind == GameKind::Shadow {
+        mods.iter()
+            .map(|entry| presets[0].mod_names.contains(&entry.name))
+            .collect()
+    } else {
+        vec![true; items.len()]
+    };
     let selections = prompt.multi_select(
         tr!("Select mods (space to toggle, enter to confirm)"),
         &items,
         &defaults,
     )?;
 
-    if selections.is_empty() {
+    if selections.is_empty() && game_kind != GameKind::Shadow {
         bail!(tr!("Select at least one mod."));
     }
 
@@ -1048,14 +1089,16 @@ fn confirm_setup_summary(
         width = summary.width,
         height = summary.height
     ))?;
-    out.writeln(&trf!(
-        "Subtitle language: {language}",
-        language = summary.language_selection.subtitle.label()
-    ))?;
-    out.writeln(&trf!(
-        "Voice language: {language}",
-        language = summary.language_selection.voice.label()
-    ))?;
+    if summary.game_kind != GameKind::Shadow {
+        out.writeln(&trf!(
+            "Subtitle language: {language}",
+            language = summary.language_selection.subtitle.label()
+        ))?;
+        out.writeln(&trf!(
+            "Voice language: {language}",
+            language = summary.language_selection.voice.label()
+        ))?;
+    }
     out.writeln(&trf!(
         "Mods selected: {count}",
         count = summary.selected_mods.len()
@@ -1079,7 +1122,7 @@ fn resolve_game_kind(args: &SetupArgs) -> Result<GameKind> {
 
     if args.game_path.is_some() {
         bail!(tr!(
-            "--game-path requires --game in non-interactive mode.\nPass --game sadx or --game sa2."
+            "--game-path requires --game in non-interactive mode.\nPass --game sadx, --game sa2 or --game shadow."
         ));
     }
 
@@ -1118,6 +1161,13 @@ fn validate_game_path(game_kind: GameKind, path: &std::path::Path) -> Result<()>
             path.join("sonic.exe").is_file() || path.join("Sonic Adventure DX.exe").is_file()
         }
         GameKind::SA2 => path.join("sonic2app.exe").is_file(),
+        GameKind::Shadow => {
+            return if shadow::is_install(path) {
+                Ok(())
+            } else {
+                Err(anyhow!(shadow::folder_hint()))
+            };
+        }
     };
 
     ensure!(
@@ -1172,6 +1222,11 @@ fn resolve_setup_mods(
         return Ok(selected);
     }
 
+    if game_kind == GameKind::Shadow {
+        bail!(tr!(
+            "Choose --preset, --mods or --mods none. Use 'list-mods --game shadow' for options."
+        ));
+    }
     bail!(trf!(
         "No mod selection specified. Pass --all-mods, --preset <name>, or --mods <slug1,slug2>.\n\
          Use 'list-mods --game {game}' to see available mods and presets.",
@@ -1217,6 +1272,11 @@ fn detect_games_with_saved_libraries(
 /// Explain why `game_kind` was not found, naming any Steam library that lists
 /// it but cannot be read.
 fn not_detected_error(game_kind: GameKind, result: &DetectionResult) -> anyhow::Error {
+    if game_kind == GameKind::Shadow {
+        return anyhow!(tr!(
+            "Shadow Recompiled was not detected. Use --game-path with its Linux folder or Flatpak data folder."
+        ));
+    }
     if !result.blocked_steam_folders.is_empty() {
         return anyhow!(trf!(
             "{game} was not detected because Adventure Mods can't open your Steam folder. Grant \
@@ -1250,8 +1310,9 @@ fn parse_game_kind(raw: &str) -> Result<GameKind> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "sadx" => Ok(GameKind::SADX),
         "sa2" => Ok(GameKind::SA2),
+        "shadow" => Ok(GameKind::Shadow),
         other => bail!(trf!(
-            "Unknown game '{game}'. Use 'sadx' or 'sa2'.",
+            "Unknown game '{game}'. Use 'sadx', 'sa2' or 'shadow'.",
             game = other
         )),
     }

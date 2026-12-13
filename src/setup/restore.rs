@@ -45,6 +45,9 @@ pub fn clear_steam_repair(game_path: &Path) -> Result<()> {
 
 /// Whether setup has modified this game folder.
 pub fn is_modded(game_path: &Path, game_kind: GameKind) -> bool {
+    if game_kind == GameKind::Shadow {
+        return super::shadow_profile::is_managed(game_path);
+    }
     LAUNCH_EXECUTABLES
         .iter()
         .any(|exe| backup_path(&game_path.join(exe)).exists())
@@ -59,6 +62,12 @@ pub fn is_modded(game_path: &Path, game_kind: GameKind) -> bool {
 /// nothing without the loader.
 pub fn restore_original_game(game_path: &Path, game_kind: GameKind) -> Result<RestoreReport> {
     let mut report = RestoreReport::default();
+    if game_kind == GameKind::Shadow {
+        if super::shadow_profile::restore(game_path)? {
+            report.changes.push(tr!("Restored the previous Shadow mod selection. The manager and downloaded mods were kept.").to_owned());
+        }
+        return Ok(report);
+    }
 
     for exe in LAUNCH_EXECUTABLES {
         let exe_path = game_path.join(exe);
@@ -128,8 +137,10 @@ pub fn restore_original_game(game_path: &Path, game_kind: GameKind) -> Result<Re
 }
 
 /// `steam://` link that asks Steam to verify (and repair) the game's files.
-pub fn steam_verify_uri(game_kind: GameKind) -> String {
-    format!("steam://validate/{}", game_kind.app_id())
+pub fn steam_verify_uri(game_kind: GameKind) -> Option<String> {
+    game_kind
+        .app_id()
+        .map(|id| format!("steam://validate/{id}"))
 }
 
 /// The outcome of removing what setup added at `path`, naming it on failure.
@@ -153,6 +164,7 @@ fn data_dll_paths(game_path: &Path, game_kind: GameKind) -> Option<(PathBuf, Pat
             "CHRMODELS.dll",
             "CHRMODELS_orig.dll",
         ),
+        GameKind::Shadow => return None,
         GameKind::SA2 => (
             game_path.join("resource/gd_PC/DLL/Win32"),
             "Data_DLL.dll",
@@ -251,7 +263,11 @@ mod tests {
             restore_original_game(game, GameKind::SADX).unwrap(),
             RestoreReport::default()
         );
-        assert_eq!(steam_verify_uri(GameKind::SADX), "steam://validate/71250");
+        assert_eq!(
+            steam_verify_uri(GameKind::SADX).as_deref(),
+            Some("steam://validate/71250")
+        );
+        assert_eq!(steam_verify_uri(GameKind::Shadow), None);
     }
 
     #[test]

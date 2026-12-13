@@ -19,6 +19,7 @@ use crate::setup::config;
 use crate::setup::restore::{self, RestoreReport};
 use crate::steam::game::{Game, GameKind};
 use crate::steam::library::{DetectionResult, resolve_granted_steam_library};
+use crate::steam::shadow;
 use crate::{tr, trf};
 
 const TOAST_SECONDS: f64 = 4.0;
@@ -142,6 +143,12 @@ struct Scan {
     result: Receiver<anyhow::Result<DetectionResult>>,
 }
 
+#[derive(Clone)]
+enum FolderRequest {
+    Steam(PathBuf),
+    Shadow,
+}
+
 pub struct AdventureModsApp {
     services: Services,
     settings: Option<Settings>,
@@ -154,7 +161,7 @@ pub struct AdventureModsApp {
     toasts: Vec<Toast>,
     dialog: Option<Dialog>,
     restoring: Option<(GameKind, Receiver<anyhow::Result<RestoreReport>>)>,
-    granting: Option<(PathBuf, Receiver<Option<PathBuf>>)>,
+    granting: Option<(FolderRequest, Receiver<Option<PathBuf>>)>,
     images: Option<ImageCache>,
     gamepad: Option<Gamepad>,
     pad_presses: Vec<PadButton>,
@@ -266,12 +273,24 @@ impl AdventureModsApp {
 
     fn request_library_access(&mut self, expected: PathBuf) {
         let answer = (self.services.pick_folder)(&expected);
-        self.granting = Some((expected, answer));
+        self.granting = Some((FolderRequest::Steam(expected), answer));
     }
 
-    fn folder_chosen(&mut self, expected: &Path, folder: Option<PathBuf>) {
+    fn folder_chosen(&mut self, request: &FolderRequest, folder: Option<PathBuf>) {
         let Some(folder) = folder else {
             tracing::info!("Library access dialog cancelled or failed");
+            return;
+        };
+        let FolderRequest::Steam(expected) = request else {
+            if !shadow::is_install(&folder) {
+                self.show_status(shadow::folder_hint(), true);
+                return;
+            }
+            self.library_access_granted(folder.clone());
+            self.open_setup(Game {
+                kind: GameKind::Shadow,
+                path: folder,
+            });
             return;
         };
         let Some(resolved) = resolve_granted_steam_library(&folder, expected) else {
@@ -337,7 +356,9 @@ impl AdventureModsApp {
     }
 
     fn verify_in_steam(&self, kind: GameKind) {
-        (self.services.open_uri)(&restore::steam_verify_uri(kind));
+        if let Some(uri) = restore::steam_verify_uri(kind) {
+            (self.services.open_uri)(&uri);
+        }
     }
 
     fn open_setup(&mut self, game: Game) {
@@ -357,6 +378,17 @@ impl AdventureModsApp {
         match action {
             WelcomeAction::SetUp(game) => self.open_setup(game),
             WelcomeAction::GrantAccess(path) => self.request_library_access(path),
+            WelcomeAction::ChooseShadowFolder | WelcomeAction::ChooseShadowFlatpak => {
+                let mut initial = crate::path_display::user_home().unwrap_or_default();
+                if action == WelcomeAction::ChooseShadowFlatpak {
+                    initial.push(shadow::FLATPAK_DATA);
+                }
+                let answer = (self.services.pick_folder)(&initial);
+                self.granting = Some((FolderRequest::Shadow, answer));
+            }
+            WelcomeAction::GetShadow => (self.services.open_uri)(
+                "https://github.com/FoxWorkshop/ShadowRecomp/releases/latest",
+            ),
             WelcomeAction::VerifyInSteam(kind) => self.verify_in_steam(kind),
             WelcomeAction::ConfirmRestore(kind, path) => {
                 self.dialog = Some(Dialog::ConfirmRestore(kind, path, restore_dialog(kind)));
@@ -790,12 +822,16 @@ fn profile_badge(profile: &str) -> &'static str {
 fn restore_dialog(kind: GameKind) -> MessageDialog {
     MessageDialog::new(
         "restore",
-        trf!("Restore the original {game}?", game = kind.name()),
-        tr!(
+        if kind == GameKind::Shadow {
+            tr!("Restore the previous Shadow mod selection?").to_owned()
+        } else { trf!("Restore the original {game}?", game = kind.name()) },
+        if kind == GameKind::Shadow {
+            tr!("This restores the previous mod selection. Your downloaded mods and SA Mod Manager stay installed.")
+        } else { tr!(
             "This puts back the game's original launcher and removes the mod loader, \
              so Steam starts the unmodded game. Downloaded mods stay in the mods folder \
              and are reused if you set the game up again."
-        ),
+        ) },
     )
     .button(tr!("Cancel"), ButtonKind::Normal)
     .button(tr!("Restore"), ButtonKind::Destructive)
@@ -822,7 +858,9 @@ fn about_dialog() -> MessageDialog {
     MessageDialog::new(
         "about",
         format!("{} {}", crate::config::APP_NAME, env!("CARGO_PKG_VERSION")),
-        tr!("The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux."),
+        tr!(
+            "Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux."
+        ),
     )
     .footer(made_by())
     .button(tr!("Report an Issue"), ButtonKind::Normal)

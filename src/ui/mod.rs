@@ -52,14 +52,14 @@ fn report_launch_failure(target: &str, result: std::io::Result<()>) {
     }
 }
 
-/// Ask for a Steam library folder with the desktop's file chooser. Inside
+/// Ask for a game or Steam library folder with the desktop's file chooser. Inside
 /// Flatpak this goes through the portal, which grants the sandbox access.
 pub fn pick_library_folder(initial_folder: &Path) -> Receiver<Option<PathBuf>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let initial_folder = initial_folder.to_path_buf();
     std::thread::spawn(move || {
         let folder = rfd::FileDialog::new()
-            .set_title(tr!("Select your Steam folder"))
+            .set_title(tr!("Choose Folder"))
             .set_directory(&initial_folder)
             .pick_folder();
         let _ = tx.send(folder);

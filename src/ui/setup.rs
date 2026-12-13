@@ -27,6 +27,7 @@ use crate::external::download::ProgressFn;
 use crate::setup::common::{self, ModEntry, SteamConfigStatus};
 use crate::setup::config::{LanguageSelection, ModChoice, SubtitleLanguage, VoiceLanguage};
 use crate::setup::pipeline::{self, InstallProgress, PrefetchEvent};
+use crate::setup::shadow_catalog;
 use crate::setup::steps::{self, SetupStep, StepId, StepKind};
 use crate::steam::game::{Game, GameKind};
 use crate::{i18n, tr, trf};
@@ -52,7 +53,7 @@ pub type InstallModsFn = fn(
 /// network or a real Proton prefix.
 #[derive(Clone, Copy)]
 pub struct SetupWork {
-    pub install_runtimes: fn(&Path, u32) -> anyhow::Result<()>,
+    pub install_runtimes: fn(&Path, GameKind) -> anyhow::Result<()>,
     pub convert_steam: fn(&Path, Option<ProgressFn>) -> anyhow::Result<()>,
     pub install_mod_manager: fn(&Path, GameKind, Option<ProgressFn>) -> anyhow::Result<()>,
     pub install_mods: InstallModsFn,
@@ -65,7 +66,7 @@ pub struct SetupWork {
 impl SetupWork {
     pub fn real() -> Self {
         Self {
-            install_runtimes: crate::external::runtime_installer::install_runtimes,
+            install_runtimes: crate::external::runtime_installer::install_for_game,
             convert_steam: crate::setup::sadx::convert_steam_to_2004,
             install_mod_manager: common::install_mod_manager,
             install_mods: install_mods_with_pipeline,
@@ -213,6 +214,7 @@ struct RunningTask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Secondary {
     PlayInSteam,
+    OpenManager,
     Cancel,
     Cancelling,
 }
@@ -221,6 +223,7 @@ impl Secondary {
     fn label(self) -> &'static str {
         match self {
             Self::PlayInSteam => tr!("Play in Steam"),
+            Self::OpenManager => tr!("Open Manager"),
             Self::Cancel => tr!("Cancel"),
             Self::Cancelling => tr!("Cancelling…"),
         }
@@ -409,15 +412,20 @@ impl SetupFlow {
         self.start_task(step.id);
     }
 
+    fn selected_downloads(&self) -> Vec<&'static ModEntry> {
+        let mods = common::recommended_mods_for_game(self.game.kind);
+        let (width, height) = resolution_or_fallback(self.resolution);
+        self.selected_mods
+            .iter()
+            .filter_map(|index| mods.get(*index))
+            .map(|entry| shadow_catalog::for_display(entry, width, height))
+            .collect()
+    }
+
     /// Start downloading the selected mods now, so they arrive while the
     /// runtime, conversion and mod manager install.
     fn start_prefetch(&mut self) {
-        let mods = common::recommended_mods_for_game(self.game.kind);
-        let selected: Vec<&'static ModEntry> = self
-            .selected_mods
-            .iter()
-            .filter_map(|index| mods.get(*index))
-            .collect();
+        let selected = self.selected_downloads();
         if selected.is_empty() {
             return;
         }
@@ -493,9 +501,7 @@ impl SetupFlow {
         let work = self.work;
 
         let job: Box<dyn FnOnce() -> anyhow::Result<()> + Send> = match step_id {
-            StepId::Dotnet => {
-                Box::new(move || (work.install_runtimes)(&game.path, game.kind.app_id()))
-            }
+            StepId::Dotnet => Box::new(move || (work.install_runtimes)(&game.path, game.kind)),
             StepId::ConvertSteam => {
                 let progress = step_progress(progress_tx, samples.clone());
                 Box::new(move || (work.convert_steam)(&game.path, Some(progress)))
@@ -541,12 +547,7 @@ impl SetupFlow {
                 text: tr!("Finishing downloads…").to_owned(),
             });
         }
-        let mods = common::recommended_mods_for_game(self.game.kind);
-        let selected: Vec<&'static ModEntry> = self
-            .selected_mods
-            .iter()
-            .filter_map(|index| mods.get(*index))
-            .collect();
+        let selected = self.selected_downloads();
         let (width, height) = resolution_or_fallback(self.resolution);
         let languages = self.languages;
         let game = self.game.clone();
@@ -621,10 +622,13 @@ impl SetupFlow {
         let path = self.game.path.clone();
         let mods = common::recommended_mods_for_game(self.game.kind);
         let size_of = self.work.download_size_of;
+        let (width, height) = resolution_or_fallback(self.resolution);
         std::thread::spawn(move || {
             let estimates = std::panic::catch_unwind(|| {
                 estimate_mod_downloads(&path, mods, |mod_entry| {
-                    size_of.and_then(|size_of| size_of(mod_entry))
+                    size_of.and_then(|size_of| {
+                        size_of(shadow_catalog::for_display(mod_entry, width, height))
+                    })
                 })
             });
             let _ = tx.send(blocking::spawn_result(estimates));
@@ -765,10 +769,15 @@ impl SetupFlow {
     }
 
     fn play_in_steam(&mut self) {
-        self.events.push(SetupEvent::OpenUri(format!(
-            "steam://rungameid/{}",
-            self.game.kind.app_id()
-        )));
+        let game_id = match self.game.kind.app_id() {
+            Some(id) => u64::from(id),
+            None => match crate::steam::shadow::launch_id(&self.game.path) {
+                Ok(id) => id,
+                Err(err) => return self.show_error(&err.to_string()),
+            },
+        };
+        self.events
+            .push(SetupEvent::OpenUri(format!("steam://rungameid/{game_id}")));
     }
 
     fn secondary(&self) -> Option<Secondary> {
@@ -777,7 +786,11 @@ impl SetupFlow {
         }
         let step = self.step()?;
         if self.is_last_step() {
-            Some(Secondary::PlayInSteam)
+            Some(if self.game.kind == GameKind::Shadow {
+                Secondary::OpenManager
+            } else {
+                Secondary::PlayInSteam
+            })
         } else if step.id == StepId::DownloadMods && self.busy() {
             Some(if self.cancelling {
                 Secondary::Cancelling
@@ -803,7 +816,7 @@ impl SetupFlow {
 
     fn on_secondary(&mut self) {
         match self.secondary() {
-            Some(Secondary::PlayInSteam) => self.play_in_steam(),
+            Some(Secondary::PlayInSteam | Secondary::OpenManager) => self.play_in_steam(),
             Some(Secondary::Cancel) => self.cancel_download(),
             Some(Secondary::Cancelling) | None => {}
         }
@@ -825,7 +838,7 @@ impl SetupFlow {
                     tr!("Check Again")
                 }
             }
-            // The languages are the last question: the work comes next.
+            StepKind::ModSelection if self.game.kind == GameKind::Shadow => tr!("Install"),
             StepKind::Info => tr!("Install"),
             StepKind::ModSelection => tr!("Continue"),
         })
@@ -977,6 +990,11 @@ impl SetupFlow {
     fn set_mod_selected(&mut self, index: usize, selected: bool) {
         self.selected_mods.retain(|&other| other != index);
         if selected {
+            if self.game.kind == GameKind::Shadow {
+                let mods = shadow_catalog::RECOMMENDED_MODS;
+                self.selected_mods
+                    .retain(|&other| !shadow_catalog::conflicts(&mods[index], &mods[other]));
+            }
             self.selected_mods.push(index);
         }
         self.save_mods();
@@ -1058,7 +1076,14 @@ impl SetupFlow {
                     status.message
                 };
                 centered(ui, |ui| {
-                    if status.version_unknown {
+                    if self.game.kind == GameKind::Shadow {
+                        let (icon, tone) = if status.ready {
+                            ("✔", Tone::Success)
+                        } else {
+                            ("⚠", Tone::Warning)
+                        };
+                        widgets::status_page(ui, icon, tone, tr!("SA Mod Manager"), &message);
+                    } else if status.version_unknown {
                         widgets::status_page(
                             ui,
                             "⚠",
@@ -1252,7 +1277,17 @@ impl SetupFlow {
         centered(ui, |ui| {
             ui.set_max_width(560.0);
             if let Some(texture) = images.get(ui.ctx(), cover_resource(self.game.kind)) {
-                show_cover(ui, &texture);
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(380.0, 380.0 * 215.0 / 460.0),
+                    egui::Sense::hover(),
+                );
+                super::welcome::paint_cover(
+                    ui,
+                    rect,
+                    &texture,
+                    self.game.kind,
+                    egui::Color32::WHITE,
+                );
             }
             ui.label(
                 RichText::new(step.title)
@@ -1289,6 +1324,9 @@ impl SetupFlow {
                     }
                     if let Some(preset) = preset {
                         widgets::caption(ui, i18n::translate(preset.description));
+                    }
+                    if self.game.kind == GameKind::Shadow {
+                        widgets::caption(ui, tr!("Choosing a mod turns off any conflicting mods."));
                     }
                 }
                 egui::ScrollArea::vertical()
@@ -1548,14 +1586,6 @@ fn step_progress(
 
 /// The game's cover on the finish screen. Sizing only, so mutation testing
 /// skips it (`.cargo/mutants.toml`).
-fn show_cover(ui: &mut Ui, texture: &egui::TextureHandle) {
-    ui.add(
-        egui::Image::new(texture)
-            .fit_to_exact_size(Vec2::new(380.0, 380.0 * 215.0 / 460.0))
-            .corner_radius(theme::CARD_RADIUS),
-    );
-}
-
 /// A spinner of `size` in the middle of `rect`. Painted only, so the widgets
 /// after it keep their ids while it comes and goes.
 fn spinner(ui: &Ui, rect: egui::Rect, size: f32) {

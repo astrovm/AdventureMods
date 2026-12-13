@@ -4,21 +4,21 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name translate="no">Adventure Mods</name>
-  <summary>Set up Sonic Adventure mods</summary>
+  <summary>Set up Sonic Adventure and Shadow Recompiled mods</summary>
   <description>
     <p>
-      The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux.
-      Finds your Steam installs, downloads community mods, and handles mod
-      managers, runtimes, resolution, load order, and language settings so you
-      can play right away.
+      Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux.
+      Adventure Mods finds your games, downloads community mods and sets up SA Mod Manager.
     </p>
     <ul>
       <li>Detects SADX and SA2 across all Steam library folders</li>
-      <li>30 SADX mods and 16 SA2 mods</li>
+      <li>Supports native and Flatpak installations of Shadow Recompiled</li>
+      <li>30 SADX mods, 16 SA2 mods and 9 Shadow Recompiled mods</li>
+      <li>Shadow Recompiled presets: Shadow Reloaded and Original Enhanced</li>
       <li>SADX presets: DX Enhanced and Dreamcast Restoration</li>
       <li>Installs mod managers, mods, and dependencies in one step</li>
       <li>Sets your screen resolution, window mode, and recommended settings</li>
-      <li>Lets you choose subtitle and voice language during setup</li>
+      <li>Lets you choose subtitle and voice languages for both Sonic Adventure games</li>
       <li>Works with a controller, a keyboard, a mouse, or touch, including Steam Deck Game Mode</li>
       <li>In English, Spanish, French, German, Italian, and Japanese</li>
     </ul>
@@ -55,6 +55,11 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases translate="no">
+    <release version="1.4.0" date="2026-12-13">
+      <description>
+        <p>Set up Shadow Recompiled with nine mods and two presets. The game runs natively. A separate Steam shortcut opens SA Mod Manager with Proton 10.0.</p>
+      </description>
+    </release>
     <release version="1.3.6" date="2026-11-21">
       <description>
         <p>The AppImage opens its window on systems without some X11 keyboard and cursor libraries, such as a minimal Ubuntu 22.04.</p>

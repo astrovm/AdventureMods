@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use super::archive;
 use super::download;
 use super::proton;
+use crate::steam::game::GameKind;
 
 /// .NET Desktop Runtime majors installed into the prefix. SA Mod Manager
 /// 1.3.7 targets .NET 8 (it will not roll forward to 10) and needs it to
@@ -152,13 +153,22 @@ pub fn is_dotnet_installed(prefix: &Path) -> bool {
 /// Proton prefix. Nothing runs inside the prefix, so this needs no Wine.
 ///
 /// Must be called from a blocking thread (e.g. `gio::spawn_blocking`).
+pub fn install_for_game(game_path: &Path, kind: GameKind) -> Result<()> {
+    match kind.app_id() {
+        Some(id) => install_runtimes(game_path, id),
+        None => install_in_compat_data(&crate::steam::shadow::compat_data(game_path)?),
+    }
+}
+
 pub fn install_runtimes(game_path: &Path, app_id: u32) -> Result<()> {
     proton::ensure_prefix_ready(game_path, app_id)?;
+    install_in_compat_data(&proton::compat_data_dir(game_path, app_id)?)
+}
 
-    let compat_data = proton::compat_data_dir(game_path, app_id)?;
+/// Proton merges the default prefix on first launch, keeping preinstalled .NET files.
+fn install_in_compat_data(compat_data: &Path) -> Result<()> {
     let prefix = compat_data.join("pfx");
-    // `ensure_prefix_ready` has already checked that this prefix exists.
-    let installer_dir = installer_staging_dir(&compat_data)?;
+    let installer_dir = installer_staging_dir(compat_data)?;
 
     let latest = |major| {
         latest_dotnet_version(major)

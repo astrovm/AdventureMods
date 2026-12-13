@@ -318,7 +318,10 @@ fn find_all_games_in_libraries(
     libraries: &vdf::VdfValue,
     kind: GameKind,
 ) -> (Vec<PathBuf>, Vec<InaccessibleGame>) {
-    let app_id = kind.app_id().to_string();
+    let Some(id) = kind.app_id() else {
+        return (vec![], vec![]);
+    };
+    let app_id = id.to_string();
     let mut paths = vec![];
     let mut inaccessible = vec![];
     // Listed libraries that don't exist: on a drive that isn't mounted, or
@@ -377,9 +380,11 @@ fn find_all_games_in_libraries(
 
 /// Whether Steam's own record of `kind` being installed sits in `lib_path`.
 fn has_app_manifest(lib_path: &Path, kind: GameKind) -> bool {
-    lib_path
-        .join(format!("steamapps/appmanifest_{}.acf", kind.app_id()))
-        .is_file()
+    kind.app_id().is_some_and(|id| {
+        lib_path
+            .join(format!("steamapps/appmanifest_{id}.acf"))
+            .is_file()
+    })
 }
 
 /// Whether `lib_path` holds an installed copy of `kind`, without logging.
@@ -391,6 +396,7 @@ fn game_executable_path(lib_path: &Path, kind: GameKind) -> PathBuf {
     let executable = match kind {
         GameKind::SADX => "Sonic Adventure DX.exe",
         GameKind::SA2 => "sonic2app.exe",
+        GameKind::Shadow => "ShadowRecomp",
     };
     lib_path
         .join("steamapps/common")
@@ -604,6 +610,10 @@ pub fn detect_games_with_extra_libraries(extra_libraries: &[PathBuf]) -> Detecti
 
     let mut result = detect_games_from_parsed_vdfs(&roots, extra_libraries);
     add_blocked_steam_folders(&mut result, blocked, extra_libraries);
+    result.games.extend(super::shadow::detect(
+        crate::path_display::user_home().as_deref(),
+        extra_libraries,
+    ));
     result
 }
 

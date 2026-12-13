@@ -71,6 +71,10 @@ msgid "Setting up {game} at {path}"
 msgstr "Configuration de {game} dans {path}"
 
 #: src/cli.rs
+msgid "Install SA Mod Manager"
+msgstr "Installer SA Mod Manager"
+
+#: src/cli.rs
 msgid "Setup complete!"
 msgstr "Configuration terminée !"
 
@@ -113,6 +117,10 @@ msgid "Saving mod settings…"
 msgstr "Enregistrement des réglages des mods…"
 
 #: src/cli.rs
+msgid "Choose the language in Shadow Recompiled itself."
+msgstr "Choisissez la langue dans Shadow Recompiled."
+
+#: src/cli.rs
 #, rust-format
 msgid "Subtitle language '{value}' is not supported for {game}."
 msgstr "La langue des sous-titres « {value} » n’est pas disponible pour {game}."
@@ -153,6 +161,10 @@ msgstr "Impossible d’utiliser --all-mods avec --preset"
 #: src/cli.rs
 msgid "Cannot use --all-mods with --mods"
 msgstr "Impossible d’utiliser --all-mods avec --mods"
+
+#: src/cli.rs
+msgid "Some Shadow mods conflict. Use --preset or --mods instead of --all-mods."
+msgstr "Certains mods de Shadow sont incompatibles. Utilisez --preset ou --mods à la place de --all-mods."
 
 #: src/cli.rs
 msgid "--mods requires at least one mod slug"
@@ -228,10 +240,10 @@ msgstr "Configuration annulée"
 #: src/cli.rs
 msgid ""
 "--game-path requires --game in non-interactive mode.\n"
-"Pass --game sadx or --game sa2."
+"Pass --game sadx, --game sa2 or --game shadow."
 msgstr ""
-"--game-path demande --game en mode non interactif.\n"
-"Passez --game sadx ou --game sa2."
+"En mode non interactif, --game-path nécessite --game.\n"
+"Indiquez --game sadx, --game sa2 ou --game shadow."
 
 #: src/cli.rs
 #, rust-format
@@ -254,6 +266,10 @@ msgid "Multiple {game} installations detected. Pass --game-path to select one."
 msgstr "Plusieurs installations de {game} détectées. Passez --game-path pour en choisir une."
 
 #: src/cli.rs
+msgid "Choose --preset, --mods or --mods none. Use 'list-mods --game shadow' for options."
+msgstr "Choisissez --preset, --mods ou --mods none. Utilisez « list-mods --game shadow » pour voir les options."
+
+#: src/cli.rs
 #, rust-format
 msgid ""
 "No mod selection specified. Pass --all-mods, --preset <name>, or --mods <slug1,slug2>.\n"
@@ -266,6 +282,10 @@ msgstr ""
 #, rust-format
 msgid "Library folders file not found: {path}"
 msgstr "Fichier des dossiers de bibliothèque introuvable : {path}"
+
+#: src/cli.rs
+msgid "Shadow Recompiled was not detected. Use --game-path with its Linux folder or Flatpak data folder."
+msgstr "Shadow Recompiled n’a pas été détecté. Indiquez son dossier Linux ou son dossier de données Flatpak avec --game-path."
 
 #: src/cli.rs
 #, rust-format
@@ -284,8 +304,8 @@ msgstr "{game} se trouve dans une bibliothèque Steam inaccessible : {paths}. M
 
 #: src/cli.rs
 #, rust-format
-msgid "Unknown game '{game}'. Use 'sadx' or 'sa2'."
-msgstr "Jeu inconnu : « {game} ». Utilisez « sadx » ou « sa2 »."
+msgid "Unknown game '{game}'. Use 'sadx', 'sa2' or 'shadow'."
+msgstr "Jeu inconnu « {game} ». Utilisez « sadx », « sa2 » ou « shadow »."
 
 #: src/external/proton.rs
 #, rust-format
@@ -366,6 +386,10 @@ msgstr "Mod inconnu : « {name} » pour {game}"
 #, rust-format
 msgid "Unknown preset '{name}' for {game}"
 msgstr "Préréglage inconnu : « {name} » pour {game}"
+
+#: src/setup/restore.rs
+msgid "Restored the previous Shadow mod selection. The manager and downloaded mods were kept."
+msgstr "La sélection précédente de mods de Shadow a été restaurée. Le gestionnaire et les mods téléchargés ont été conservés."
 
 #: src/setup/restore.rs
 #, rust-format
@@ -770,6 +794,55 @@ msgstr "Niveaux et éclairage Dreamcast avec les personnages DX améliorés et l
 msgid "Dreamcast levels and lighting with the original Dreamcast characters, plus HD textures, videos and menus, and extra gameplay mods."
 msgstr "Niveaux et éclairage Dreamcast avec les personnages d’origine de Dreamcast, plus des textures, vidéos et menus HD et des mods de gameplay en plus."
 
+#: src/setup/shadow_catalog.rs
+msgid "Sharper flashbacks matched to your screen's aspect ratio."
+msgstr "Des flashbacks plus nets, adaptés au format de votre écran."
+
+#: src/setup/shadow_catalog.rs
+msgid "Reworks missions and unlocks Last Story after three endings. Includes Model Fixes."
+msgstr "Revoit les missions et débloque Last Story après trois fins. Inclut Model Fixes."
+
+#: src/setup/shadow_catalog.rs
+msgid "Fixes seams, alignment and number fonts on the HUD."
+msgstr "Corrige les raccords, l’alignement et les polices des chiffres de l’interface."
+
+#: src/setup/shadow_catalog.rs
+msgid "Fixes transparency, lighting and animation defects in character models."
+msgstr "Corrige les défauts de transparence, d’éclairage et d’animation des modèles de personnages."
+
+#: src/setup/shadow_catalog.rs
+msgid "Restores missing sound effects from the GameCube version."
+msgstr "Rétablit les effets sonores manquants de la version GameCube."
+
+#: src/setup/shadow_catalog.rs
+msgid "Replaces selected textures with higher resolution versions."
+msgstr "Remplace certaines textures par des versions de plus haute résolution."
+
+#: src/setup/shadow_catalog.rs
+msgid "Keeps rank stars from covering the stage previews."
+msgstr "Empêche les étoiles de rang de masquer les aperçus des niveaux."
+
+#: src/setup/shadow_catalog.rs
+msgid "Moves the camera closer to Shadow, like in Sonic Adventure 2."
+msgstr "Rapproche la caméra de Shadow, comme dans Sonic Adventure 2."
+
+#: src/setup/shadow_catalog.rs
+msgid "Offers an alternative English translation of the original script."
+msgstr "Propose une autre traduction anglaise du scénario d’origine."
+
+#: src/setup/shadow_catalog.rs
+msgid "Reworked missions, faster progression and improved graphics and sound."
+msgstr "Missions revues, progression accélérée, graphismes et son améliorés."
+
+#: src/setup/shadow_catalog.rs
+msgid "Keeps the original gameplay and improves the graphics, HUD and sound."
+msgstr "Conserve la jouabilité d’origine et améliore les graphismes, l’interface et le son."
+
+#: src/setup/shadow_catalog.rs
+#, rust-format
+msgid "{first} and {second} replace the same files. Choose one or use a preset."
+msgstr "{first} et {second} remplacent les mêmes fichiers. Choisissez l’un des deux ou utilisez un préréglage."
+
 #: src/setup/steps.rs
 msgid "Install .NET Runtime"
 msgstr "Installer le runtime .NET"
@@ -785,6 +858,10 @@ msgstr "Installer le gestionnaire et le chargeur de mods"
 #: src/setup/steps.rs
 msgid "Install Mods"
 msgstr "Installer les mods"
+
+#: src/setup/steps.rs
+msgid "Steam Shortcut"
+msgstr "Raccourci Steam"
 
 #: src/setup/steps.rs
 msgid "Set Up Proton"
@@ -822,6 +899,10 @@ msgstr "Version 2004"
 msgid "The Steam version, converted so mods can load"
 msgstr "La version Steam, convertie pour charger les mods"
 
+#: src/setup/steps.rs src/ui/setup.rs
+msgid "SA Mod Manager"
+msgstr "SA Mod Manager"
+
 #: src/setup/steps.rs
 msgid "Mod Manager and Loader"
 msgstr "Gestionnaire et chargeur de mods"
@@ -846,6 +927,35 @@ msgstr "Prêt à jouer"
 #, rust-format
 msgid "Start {game} from Steam. The mod manager opens first, so you can turn mods on or off before playing."
 msgstr "Lancez {game} depuis Steam. Le gestionnaire de mods s’ouvre d’abord, pour activer ou désactiver des mods avant de jouer."
+
+#: src/steam/shadow.rs
+msgid "Sign in to Steam, install Proton 10.0 from Tools, then exit Steam."
+msgstr "Connectez-vous à Steam, installez Proton 10.0 depuis la catégorie Outils, puis quittez Steam."
+
+#: src/steam/shadow.rs
+msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
+msgstr "Quittez Steam pour permettre à Adventure Mods d’ajouter le raccourci du gestionnaire. Sur Steam Deck, utilisez le mode Bureau."
+
+#: src/steam/shadow.rs
+msgid "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
+msgstr "Installez Proton 10.0 depuis la catégorie Outils de votre bibliothèque Steam, puis quittez Steam."
+
+#: src/steam/shadow.rs
+#, rust-format
+msgid "Cannot install the manager through a symbolic link at {path}."
+msgstr "Impossible d’installer le gestionnaire via le lien symbolique situé dans {path}."
+
+#: src/steam/shadow.rs
+msgid "Choose the folder that contains ShadowRecomp or the Flatpak data folder."
+msgstr "Choisissez le dossier contenant ShadowRecomp ou le dossier de données Flatpak."
+
+#: src/steam/shadow.rs
+msgid "Keep Steam closed during setup. Adventure Mods will add Shadow Recompiled - SA Mod Manager to Steam with Proton 10.0. The game stays native."
+msgstr "Laissez Steam fermé pendant la configuration. Adventure Mods ajoutera Shadow Recompiled - SA Mod Manager à Steam avec Proton 10.0. Le jeu continuera de fonctionner en mode natif."
+
+#: src/steam/shadow.rs
+msgid "Open Shadow Recompiled - SA Mod Manager in Steam to change mods, or start Shadow Recompiled directly."
+msgstr "Ouvrez Shadow Recompiled - SA Mod Manager dans Steam pour modifier les mods ou lancez Shadow Recompiled directement."
 
 #: src/ui/app.rs
 #, rust-format
@@ -884,9 +994,17 @@ msgid "Back"
 msgstr "Retour"
 
 #: src/ui/app.rs
+msgid "Restore the previous Shadow mod selection?"
+msgstr "Restaurer la sélection précédente de mods de Shadow ?"
+
+#: src/ui/app.rs
 #, rust-format
 msgid "Restore the original {game}?"
 msgstr "Restaurer {game} d’origine ?"
+
+#: src/ui/app.rs
+msgid "This restores the previous mod selection. Your downloaded mods and SA Mod Manager stay installed."
+msgstr "La sélection précédente de mods sera restaurée. Vos mods téléchargés et SA Mod Manager resteront installés."
 
 #: src/ui/app.rs
 msgid "This puts back the game's original launcher and removes the mod loader, so Steam starts the unmodded game. Downloaded mods stay in the mods folder and are reused if you set the game up again."
@@ -918,8 +1036,8 @@ msgid "Verify in Steam"
 msgstr "Vérifier dans Steam"
 
 #: src/ui/app.rs
-msgid "The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux."
-msgstr "La façon la plus simple de modder Sonic Adventure DX et Sonic Adventure 2 sous Linux."
+msgid "Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux."
+msgstr "Configurez des mods pour Sonic Adventure DX, Sonic Adventure 2 et Shadow Recompiled sous Linux."
 
 #: src/ui/app.rs
 msgid "Report an Issue"
@@ -935,9 +1053,9 @@ msgstr "Fermer"
 msgid "Made with {heart} by astro"
 msgstr "Fait avec {heart} par astro"
 
-#: src/ui/mod.rs
-msgid "Select your Steam folder"
-msgstr "Choisissez votre dossier Steam"
+#: src/ui/mod.rs src/ui/welcome.rs
+msgid "Choose Folder"
+msgstr "Choisir un dossier"
 
 #: src/ui/progress.rs
 #, rust-format
@@ -1045,6 +1163,10 @@ msgid "Play in Steam"
 msgstr "Jouer dans Steam"
 
 #: src/ui/setup.rs
+msgid "Open Manager"
+msgstr "Ouvrir le gestionnaire"
+
+#: src/ui/setup.rs
 msgid "Cancelling…"
 msgstr "Annulation…"
 
@@ -1134,6 +1256,10 @@ msgid "Custom"
 msgstr "Personnalisé"
 
 #: src/ui/setup.rs
+msgid "Choosing a mod turns off any conflicting mods."
+msgstr "La sélection d’un mod désactive les mods incompatibles."
+
+#: src/ui/setup.rs
 msgid "Before"
 msgstr "Avant"
 
@@ -1187,6 +1313,14 @@ msgid "Choose which installation to set up"
 msgstr "Choisissez l’installation à configurer"
 
 #: src/ui/welcome.rs
+msgid "Choose Flatpak Folder"
+msgstr "Choisir le dossier Flatpak"
+
+#: src/ui/welcome.rs
+msgid "Get Shadow Recompiled"
+msgstr "Obtenir Shadow Recompiled"
+
+#: src/ui/welcome.rs
 #, rust-format
 msgid "{game} Installation"
 msgstr "Installation de {game}"
@@ -1203,28 +1337,36 @@ msgstr "Adventure Mods a besoin d’accéder à la bibliothèque Steam qui conti
 
 #: data/io.github.astrovm.AdventureMods.desktop.in
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
-msgid "Set up Sonic Adventure mods"
-msgstr "Configurez des mods pour Sonic Adventure"
+msgid "Set up Sonic Adventure and Shadow Recompiled mods"
+msgstr "Configurer des mods pour Sonic Adventure et Shadow Recompiled"
 
 #: data/io.github.astrovm.AdventureMods.desktop.in
-msgid "sonic;adventure;mods;sadx;sa2;"
-msgstr "sonic;adventure;mods;sadx;sa2;jeu;"
+msgid "sonic;adventure;mods;sadx;sa2;shadow;recompiled;"
+msgstr "sonic;adventure;mods;sadx;sa2;shadow;recompiled;"
 
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
 msgid "Adventure Mods"
 msgstr "Adventure Mods"
 
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
-msgid "The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux. Finds your Steam installs, downloads community mods, and handles mod managers, runtimes, resolution, load order, and language settings so you can play right away."
-msgstr "La façon la plus simple de modder Sonic Adventure DX et Sonic Adventure 2 sous Linux. Trouve vos installations Steam, télécharge des mods de la communauté et s’occupe des gestionnaires de mods, des runtimes, de la résolution, de l’ordre de chargement et des langues pour que vous puissiez jouer tout de suite."
+msgid "Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux. Adventure Mods finds your games, downloads community mods and sets up SA Mod Manager."
+msgstr "Configurez des mods pour Sonic Adventure DX, Sonic Adventure 2 et Shadow Recompiled sous Linux. Adventure Mods trouve vos jeux, télécharge les mods de la communauté et configure SA Mod Manager."
 
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
 msgid "Detects SADX and SA2 across all Steam library folders"
 msgstr "Détecte SADX et SA2 dans tous les dossiers de bibliothèque Steam"
 
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
-msgid "30 SADX mods and 16 SA2 mods"
-msgstr "30 mods pour SADX et 16 pour SA2"
+msgid "Supports native and Flatpak installations of Shadow Recompiled"
+msgstr "Prend en charge les versions native et Flatpak de Shadow Recompiled"
+
+#: data/io.github.astrovm.AdventureMods.metainfo.xml.in
+msgid "30 SADX mods, 16 SA2 mods and 9 Shadow Recompiled mods"
+msgstr "30 mods pour SADX, 16 pour SA2 et 9 pour Shadow Recompiled"
+
+#: data/io.github.astrovm.AdventureMods.metainfo.xml.in
+msgid "Shadow Recompiled presets: Shadow Reloaded and Original Enhanced"
+msgstr "Préréglages de Shadow Recompiled : Shadow Reloaded et Original Enhanced"
 
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
 msgid "SADX presets: DX Enhanced and Dreamcast Restoration"
@@ -1239,8 +1381,8 @@ msgid "Sets your screen resolution, window mode, and recommended settings"
 msgstr "Règle la résolution de votre écran, le mode fenêtré et les paramètres recommandés"
 
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
-msgid "Lets you choose subtitle and voice language during setup"
-msgstr "Permet de choisir la langue des sous-titres et des voix pendant la configuration"
+msgid "Lets you choose subtitle and voice languages for both Sonic Adventure games"
+msgstr "Permet de choisir la langue des sous-titres et des voix dans les deux jeux Sonic Adventure"
 
 #: data/io.github.astrovm.AdventureMods.metainfo.xml.in
 msgid "Works with a controller, a keyboard, a mouse, or touch, including Steam Deck Game Mode"

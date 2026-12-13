@@ -9,7 +9,8 @@ const GAMEBANANA_API_BASE: &str =
     "https://api.gamebanana.com/Core/Item/Data?fields=Files().aFiles()";
 
 use super::steps::StepId;
-use super::{config, sa2, sadx, types};
+use super::{config, sa2, sadx, shadow_catalog, types};
+use crate::steam::shadow;
 pub use types::{ModEntry, ModLink, ModPreset, ModSource};
 
 /// GitHub release URL for SA Mod Manager (x64).
@@ -165,10 +166,17 @@ fn sa_mod_manager_url() -> String {
     env_or_default("ADVENTURE_MODS_URL_SA_MOD_MANAGER", SA_MOD_MANAGER_URL)
 }
 
-fn mod_loader_url(game_kind: GameKind) -> String {
+fn mod_loader(game_kind: GameKind) -> Option<(&'static str, String)> {
     match game_kind {
-        GameKind::SADX => env_or_default("ADVENTURE_MODS_URL_SADX_MOD_LOADER", SADX_MOD_LOADER_URL),
-        GameKind::SA2 => env_or_default("ADVENTURE_MODS_URL_SA2_MOD_LOADER", SA2_MOD_LOADER_URL),
+        GameKind::SADX => Some((
+            "SADXModLoader.dll",
+            env_or_default("ADVENTURE_MODS_URL_SADX_MOD_LOADER", SADX_MOD_LOADER_URL),
+        )),
+        GameKind::SA2 => Some((
+            "SA2ModLoader.dll",
+            env_or_default("ADVENTURE_MODS_URL_SA2_MOD_LOADER", SA2_MOD_LOADER_URL),
+        )),
+        GameKind::Shadow => None, // Native mod loader.
     }
 }
 
@@ -177,6 +185,7 @@ pub fn recommended_mods_for_game(kind: GameKind) -> &'static [ModEntry] {
     match kind {
         GameKind::SADX => sadx::RECOMMENDED_MODS,
         GameKind::SA2 => sa2::RECOMMENDED_MODS,
+        GameKind::Shadow => shadow_catalog::RECOMMENDED_MODS,
     }
 }
 
@@ -185,6 +194,7 @@ pub fn presets_for_game(kind: GameKind) -> &'static [ModPreset] {
     match kind {
         GameKind::SADX => sadx::PRESETS,
         GameKind::SA2 => &[], // No presets for SA2 yet
+        GameKind::Shadow => shadow_catalog::PRESETS,
     }
 }
 
@@ -195,9 +205,9 @@ pub fn presets_for_game(kind: GameKind) -> &'static [ModPreset] {
 pub fn is_step_complete(step_id: StepId, game: &Game) -> bool {
     let p = &game.path;
     match step_id {
-        StepId::SteamConfig => proton::prefix_state(p, game.kind.app_id())
-            .map(|state| matches!(state, proton::PrefixState::Ready))
-            .unwrap_or(false),
+        StepId::SteamConfig => game.kind.app_id().is_some_and(|id| {
+            matches!(proton::prefix_state(p, id), Ok(proton::PrefixState::Ready))
+        }),
 
         StepId::Dotnet => false,
 
@@ -235,7 +245,18 @@ pub struct SteamConfigStatus {
 }
 
 pub fn steam_config_status(game: &Game) -> SteamConfigStatus {
-    let state = proton::prefix_state(&game.path, game.kind.app_id());
+    let Some(id) = game.kind.app_id() else {
+        let check = shadow::check_setup(&game.path);
+        return SteamConfigStatus {
+            ready: check.is_ok(),
+            version_unknown: false,
+            message: match check {
+                Ok(_) => shadow::setup_message().to_owned(),
+                Err(err) => err.to_string(),
+            },
+        };
+    };
+    let state = proton::prefix_state(&game.path, id);
     let version_unknown = matches!(state, Ok(proton::PrefixState::UnknownProton { .. }));
     SteamConfigStatus {
         message: proton::steam_config_message_for_state(game.kind.name(), &state),
@@ -245,55 +266,72 @@ pub fn steam_config_status(game: &Game) -> SteamConfigStatus {
 }
 
 pub fn steam_config_message(game: &Game) -> String {
-    proton::steam_config_message(game.kind.name(), &game.path, game.kind.app_id())
+    steam_config_status(game).message
 }
 
 pub fn can_continue_from_steam_config(game: &Game) -> bool {
-    proton::ensure_prefix_ready(&game.path, game.kind.app_id()).is_ok()
+    steam_config_status(game).ready
 }
 
 fn is_mod_manager_fully_installed(game_path: &Path, game_kind: GameKind) -> bool {
     let exe_backed_up = game_path.join("Launcher.exe.bak").exists()
         || game_path.join("Sonic Adventure DX.exe.bak").exists();
-    let loader_extracted = match game_kind {
-        GameKind::SADX => game_path.join("mods/.modloader/SADXModLoader.dll").exists(),
-        GameKind::SA2 => game_path.join("mods/.modloader/SA2ModLoader.dll").exists(),
-    };
-    let dll_swapped = match game_kind {
-        GameKind::SADX => sadx_data_dir(game_path)
-            .and_then(|dir| find_file_icase(&dir, "CHRMODELS_orig.dll"))
-            .is_some(),
-        GameKind::SA2 => find_file_icase(
-            &game_path.join("resource/gd_PC/DLL/Win32"),
-            "Data_DLL_orig.dll",
-        )
-        .is_some(),
-    };
-
-    exe_backed_up && loader_extracted && dll_swapped
+    let loader_dir = game_path.join("mods/.modloader");
+    match game_kind {
+        GameKind::SADX => {
+            exe_backed_up
+                && loader_dir.join("SADXModLoader.dll").exists()
+                && sadx_data_dir(game_path)
+                    .and_then(|dir| find_file_icase(&dir, "CHRMODELS_orig.dll"))
+                    .is_some()
+        }
+        GameKind::SA2 => {
+            exe_backed_up
+                && loader_dir.join("SA2ModLoader.dll").exists()
+                && find_file_icase(
+                    &game_path.join("resource/gd_PC/DLL/Win32"),
+                    "Data_DLL_orig.dll",
+                )
+                .is_some()
+        }
+        GameKind::Shadow => shadow::manager_dir(game_path)
+            .join("SAModManager.exe")
+            .is_file(),
+    }
 }
 
-/// Download and install SA Mod Manager and the mod loader into the game directory.
-///
-/// Downloads the manager from GitHub, extracts, and replaces Launcher.exe with
-/// SAModManager.exe (backing up the original). Then downloads and extracts
-/// the mod loader DLLs.
-///
-/// Must be called from a blocking thread (e.g. `std::thread::spawn`).
+/// Install a separate manager for the native game. Steam releases instead
+/// launch the manager in place of the original launcher and need a loader DLL.
 pub fn install_mod_manager(
     game_path: &Path,
     game_kind: GameKind,
     progress: Option<download::ProgressFn>,
 ) -> Result<()> {
     let manager_url = sa_mod_manager_url();
-    let manager_record = game_path.join(MANAGER_SOURCE_FILE);
+    let manager_dir = if game_kind == GameKind::Shadow {
+        shadow::check_setup(game_path)?;
+        let dir = shadow::manager_dir(game_path);
+        std::fs::create_dir_all(&dir)?;
+        dir
+    } else {
+        game_path.to_path_buf()
+    };
+    let manager_record = manager_dir.join(MANAGER_SOURCE_FILE);
     if is_mod_manager_fully_installed(game_path, game_kind)
         && component_is_current(&manager_record, &manager_url)
     {
         tracing::info!("SA Mod Manager is up to date");
     } else {
-        install_manager_release(game_path, &manager_url, progress)?;
+        install_manager_release(&manager_dir, &manager_url, progress)?;
+        if game_kind != GameKind::Shadow {
+            install_as_steam_launcher(game_path, &manager_dir.join("SAModManager.exe"))?;
+        }
         record_component_source(&manager_record, &manager_url);
+    }
+
+    if game_kind == GameKind::Shadow {
+        config::write_manager_json(game_path, game_kind)?;
+        return shadow::register(game_path);
     }
 
     // The loader has its own releases, so it is checked separately.
@@ -301,8 +339,7 @@ pub fn install_mod_manager(
     Ok(())
 }
 
-/// Download the SA Mod Manager release at `manager_url` and put it in place of
-/// the game's Steam launch executable, backing that up the first time.
+/// Extract the portable x64 release without changing any game files.
 fn install_manager_release(
     game_path: &Path,
     manager_url: &str,
@@ -323,7 +360,6 @@ fn install_manager_release(
     let dest_exe = game_path.join("SAModManager.exe");
     std::fs::copy(&manager_exe, &dest_exe)
         .context("Failed to copy SAModManager.exe to game directory")?;
-    install_as_steam_launcher(game_path, &dest_exe)?;
 
     tracing::info!("SA Mod Manager installed to {}", game_path.display());
     Ok(())
@@ -366,12 +402,9 @@ pub fn install_mod_loader(
     game_kind: GameKind,
     progress: Option<download::ProgressFn>,
 ) -> Result<()> {
-    let loader_dll = match game_kind {
-        GameKind::SADX => "SADXModLoader.dll",
-        GameKind::SA2 => "SA2ModLoader.dll",
+    let Some((loader_dll, url)) = mod_loader(game_kind) else {
+        return Ok(());
     };
-
-    let url = mod_loader_url(game_kind);
     let loader_dir = game_path.join("mods").join(".modloader");
     let loader_record = loader_dir.join(MOD_SOURCE_FILE);
     if loader_dir.join(loader_dll).exists() && component_is_current(&loader_record, &url) {
@@ -408,6 +441,7 @@ pub fn install_mod_loader(
 /// - SA2:  `resource/gd_PC/DLL/Win32/Data_DLL.dll` → `…/Data_DLL_orig.dll`
 fn install_loader_dll(game_path: &Path, game_kind: GameKind) -> Result<()> {
     let (loader_dll_name, data_dll_path, orig_dll_path) = match game_kind {
+        GameKind::Shadow => return Ok(()),
         GameKind::SADX => {
             let sys = sadx_data_dir(game_path).unwrap_or_else(|| config::system_dir(game_path));
             // The DLL may have different casing on Linux (e.g. CHRMODELS.DLL vs

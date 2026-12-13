@@ -160,6 +160,9 @@ fn install_mods_and_generate_config(
     progress: &mut dyn FnMut(InstallProgress<'_>) -> Result<()>,
 ) -> Result<()> {
     reject_duplicate_install_targets(selected_mods)?;
+    if game_kind == GameKind::Shadow {
+        super::shadow_catalog::check_selection(selected_mods)?;
+    }
 
     let mod_total = selected_mods.len();
     if mod_total == 0 {

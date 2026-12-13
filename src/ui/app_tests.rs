@@ -1143,7 +1143,7 @@ fn background_work_keeps_the_window_repainting() {
 
     // Waiting for the folder dialog, the app checks the answer every 100 ms.
     let (answer, receiver) = std::sync::mpsc::channel();
-    harness.state_mut().granting = Some((fixture.library.clone(), receiver));
+    harness.state_mut().granting = Some((FolderRequest::Steam(fixture.library.clone()), receiver));
     harness.run_steps(2);
     assert_eq!(repaint_delay(&harness), Duration::from_millis(100));
 
@@ -1157,4 +1157,107 @@ fn background_work_keeps_the_window_repainting() {
     harness.state_mut().restoring = Some((GameKind::SA2, receiver));
     harness.run_steps(2);
     assert_eq!(repaint_delay(&harness), Duration::from_millis(100));
+}
+
+#[test]
+fn shadow_picker_validates_and_remembers_the_native_folder() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let mut harness = fixture.harness();
+    run_until(&mut harness, "initial scan", scanned);
+    press(&mut harness, "Shadow Recompiled");
+    harness.get_by_label(shadow::folder_hint());
+    press(&mut harness, "Get Shadow Recompiled");
+    assert_eq!(
+        *fixture.opened.borrow(),
+        ["https://github.com/FoxWorkshop/ShadowRecomp/releases/latest"]
+    );
+    press(&mut harness, "Choose Folder");
+    assert!(harness.state().setup.is_none());
+    let game = fixture.library.join("My Shadow");
+    std::fs::create_dir_all(&game)?;
+    *fixture.folder.borrow_mut() = Some(game.clone());
+    press(&mut harness, "Choose Folder");
+    assert_eq!(
+        harness.state().status,
+        Some((shadow::folder_hint().into(), true))
+    );
+    assert_eq!(
+        harness.state().extra_library_paths,
+        std::slice::from_ref(&fixture.library)
+    );
+    std::fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    press(&mut harness, "Choose Folder");
+    run_until(&mut harness, "picked game", |app| {
+        scanned(app) && app.setup.is_some()
+    });
+    assert_eq!(
+        config::load_extra_library_paths(Some(&fixture.settings())),
+        [fixture.library.clone(), game.clone()]
+    );
+    let setup = harness.state().setup.as_ref().expect("opened setup");
+    assert_eq!(
+        setup.game(),
+        &Game {
+            kind: GameKind::Shadow,
+            path: game
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn shadow_restore_dialog_explains_what_is_kept() {
+    let fixture = Fixture::new(&[]);
+    let mut harness = fixture.harness();
+    run_until(&mut harness, "scan", scanned);
+    harness
+        .state_mut()
+        .handle_welcome_action(WelcomeAction::ConfirmRestore(
+            GameKind::Shadow,
+            fixture.library.clone(),
+        ));
+    harness.run_steps(5);
+    harness.get_by_label("Restore the previous Shadow mod selection?");
+    harness.get_by_label_contains("SA Mod Manager stay installed");
+    press(&mut harness, "Cancel");
+    harness.state().verify_in_steam(GameKind::Shadow);
+    assert!(fixture.opened.borrow().is_empty());
+}
+
+#[test]
+fn shadow_flatpak_picker_opens_the_hidden_data_folder() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let data = fixture
+        .library
+        .join(".var/app/io.github.foxworkshop.shadowrecomp/data");
+    std::fs::create_dir_all(data.join("game"))?;
+    let mut services = fixture.services();
+    let grant = data.clone();
+    services.pick_folder = Rc::new(move |initial| {
+        assert_eq!(
+            initial,
+            crate::path_display::user_home()
+                .expect("home")
+                .join(".var/app/io.github.foxworkshop.shadowrecomp/data")
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Some(grant.clone())).expect("send folder");
+        rx
+    });
+    let mut harness = harness(AdventureModsApp::new(services, Some(fixture.settings())));
+    run_until(&mut harness, "initial scan", scanned);
+    press(&mut harness, "Shadow Recompiled");
+    press(&mut harness, "Choose Flatpak Folder");
+    run_until(&mut harness, "grant", |app| {
+        scanned(app) && app.setup.is_some()
+    });
+    assert_eq!(
+        harness.state().setup.as_ref().expect("setup").game().path,
+        data
+    );
+    assert_eq!(
+        config::load_extra_library_paths(Some(&fixture.settings())),
+        [fixture.library, data]
+    );
+    Ok(())
 }

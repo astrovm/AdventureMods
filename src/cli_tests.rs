@@ -2154,7 +2154,7 @@ fn game_flag_selects_the_game_without_detection() {
     args.game = Some("sa3".to_string());
     assert_eq!(
         super::resolve_game_kind(&args).unwrap_err().to_string(),
-        "Unknown game 'sa3'. Use 'sadx' or 'sa2'."
+        "Unknown game 'sa3'. Use 'sadx', 'sa2' or 'shadow'."
     );
 }
 
@@ -2314,4 +2314,98 @@ fn download_sizes_use_a_decimal_point_in_every_language() {
         let text = super::download_progress_text("", 1_572_864, Some(3_145_728));
         assert!(text.contains("1.5 / 3.0"), "{}: {text}", language.code);
     }
+}
+
+#[test]
+fn shadow_cli_uses_presets_or_a_compatible_custom_selection() -> anyhow::Result<()> {
+    use super::{
+        SetupSummary, confirm_setup_summary, game_kind_arg, parse_game_kind, pipeline,
+        setup_config, validate_game_path,
+    };
+    let kind = parse_game_kind(" SHADOW ")?;
+    assert_eq!(kind, GameKind::Shadow);
+    assert_eq!(game_kind_arg(kind), "shadow");
+    let mut args = empty_setup_args();
+    assert!(
+        resolve_setup_mods(&args, kind)
+            .err()
+            .expect("no mods")
+            .to_string()
+            .contains("--mods none")
+    );
+    args.all_mods = true;
+    assert!(
+        resolve_setup_mods(&args, kind)
+            .err()
+            .expect("conflict")
+            .to_string()
+            .contains("conflict")
+    );
+    args.all_mods = false;
+    args.mods = Some("None".into());
+    assert!(resolve_setup_mods(&args, kind)?.is_empty());
+    args.mods = None;
+    let prompt = MockPrompt {
+        select_result: 2,
+        multi_select_result: vec![],
+        confirm_result: true,
+    };
+    assert!(resolve_setup_mods_rich(&args, kind, &prompt)?.is_empty());
+    let languages = resolve_setup_languages(&args, kind, Some(&prompt))?;
+    assert_eq!(
+        languages,
+        setup_config::LanguageSelection::defaults_for(kind)
+    );
+    for (voice, subtitle) in [(true, false), (false, true)] {
+        args.voice_language = voice.then(|| "english".to_owned());
+        args.subtitle_language = subtitle.then(|| "english".to_owned());
+        assert!(resolve_setup_languages(&args, kind, None).is_err());
+    }
+    assert!(
+        not_detected_error(kind, &DetectionResult::default())
+            .to_string()
+            .contains("Flatpak data")
+    );
+    let tmp = tempfile::tempdir()?;
+    assert!(validate_game_path(kind, tmp.path()).is_err());
+    std::fs::write(tmp.path().join("ShadowRecomp"), b"\x7fELF")?;
+    validate_game_path(kind, tmp.path())?;
+    let selected = pipeline::resolve_selected_mods(kind, Some("Shadow Reloaded"), &[])?;
+    let mut bytes = Vec::new();
+    let mut out = CliOutput::new(&mut bytes, false);
+    let summary = SetupSummary {
+        game_kind: kind,
+        game_path: tmp.path(),
+        selected_mods: &selected,
+        width: 1280,
+        height: 800,
+        language_selection: languages,
+    };
+    confirm_setup_summary(&mut out, &summary, &prompt)?;
+    let text = String::from_utf8(bytes)?;
+    assert!(text.contains("Mods selected: 4"));
+    assert!(!text.contains("language"));
+    Ok(())
+}
+
+#[test]
+fn shadow_cli_rejects_conflicts_before_any_download() -> anyhow::Result<()> {
+    use super::run_setup;
+    let tmp = tempfile::tempdir()?;
+    std::fs::write(tmp.path().join("ShadowRecomp"), b"\x7fELF")?;
+    let mut args = empty_setup_args();
+    args.game = Some("shadow".into());
+    args.game_path = Some(tmp.path().to_owned());
+    args.mods = Some("shadow-reloaded,shadow-retranslated".into());
+    args.width = Some(1280);
+    args.height = Some(800);
+    let mut bytes = Vec::new();
+    let err =
+        run_setup(args, &mut CliOutput::new(&mut bytes, false)).expect_err("conflicting files");
+    assert!(
+        err.to_string()
+            .contains("Shadow Reloaded and Shadow Retranslated")
+    );
+    assert!(!tmp.path().join(".adventure-mods").exists());
+    Ok(())
 }

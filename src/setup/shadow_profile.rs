@@ -1,0 +1,426 @@
+//! Shadow Recompiled reads the active SA Mod Manager profile directly on Linux.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tempfile::NamedTempFile;
+
+use super::config;
+use crate::steam::library;
+
+const MANAGER: &str = "Profiles.json";
+const NATIVE: &str = "profiles.json";
+const DEFAULT_INDEX: &[u8] =
+    br#"{"ProfileIndex":0,"ProfilesList":[{"Name":"Default","Filename":"Default.json"}]}"#;
+// The manager enumerates all *.json files as profiles during setup.
+const BACKUP: &str = ".adventure-mods-activation";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Index {
+    #[serde(default)]
+    profile_index: usize,
+    profiles_list: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(rename = "Filename")]
+    filename: String,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct Mods {
+    #[serde(default, deserialize_with = "enabled_mods")]
+    enabled_mods: Vec<String>,
+    #[serde(default)]
+    mods_list: Vec<String>,
+}
+
+// Unchecking Keep Mods when creating a profile in 1.3.9 writes null.
+fn enabled_mods<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Deserialize, Serialize)]
+struct Profile {
+    #[serde(flatten)]
+    mods: Mods,
+    #[serde(flatten)]
+    settings: BTreeMap<String, Value>,
+}
+
+fn new_profile(game: &Path) -> Profile {
+    let host = library::portal_host_path(game);
+    let wine = config::linux_to_wine_path(host.as_deref().unwrap_or(game));
+    Profile {
+        mods: Mods::default(),
+        settings: BTreeMap::from([
+            ("SettingsVersion".into(), json!(1)),
+            ("GamePath".into(), json!(wine.trim_end_matches('\\'))),
+            ("EnabledCodes".into(), json!([])),
+            (
+                "TestSpawn".into(),
+                json!({
+                    "UseLevel": false, "UseEvent": false, "LevelIndex": -1, "EventIndex": -1
+                }),
+            ),
+        ]),
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Original {
+    mods: Mods,
+    catalog: BTreeSet<String>,
+}
+
+impl Original {
+    // Keep changes made in the manager since setup, including the order of user mods.
+    fn edit(&self, current: &mut Mods, selected: Option<&[&str]>) {
+        for (list, original) in [
+            (&mut current.enabled_mods, &self.mods.enabled_mods),
+            (&mut current.mods_list, &self.mods.mods_list),
+        ] {
+            list.retain(|name| !self.catalog.contains(name));
+            if let Some(selected) = selected {
+                list.extend(selected.iter().map(|name| name.to_string()));
+            } else {
+                for (i, name) in original.iter().enumerate() {
+                    if self.catalog.contains(name) {
+                        list.insert(i.min(list.len()), name.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Backup {
+    profiles: BTreeMap<String, Original>,
+    index: IndexCase,
+}
+
+fn parse_backup(dir: &Path, bytes: &[u8]) -> Result<Backup> {
+    let backup: Backup =
+        serde_json::from_slice(bytes).context("Invalid Shadow activation backup")?;
+    ensure!(
+        !backup.profiles.is_empty(),
+        "Empty Shadow activation backup"
+    );
+    for (filename, saved) in &backup.profiles {
+        profile_path(dir, filename)?;
+        for name in &saved.catalog {
+            validate_name(name)?;
+        }
+    }
+    Ok(backup)
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+enum IndexCase {
+    Native,
+    Manager,
+    Both,
+}
+
+// Proton finds a lowercase index. Shadow Recompiled 1.0.1 requires it.
+// Preserve the original spelling so restore also restores the native fallback.
+fn read_index(dir: &Path) -> Result<(IndexCase, Option<Vec<u8>>)> {
+    let manager = dir.join(MANAGER);
+    let native = dir.join(NATIVE);
+    let upper = read_file(&manager)?;
+    let lower = read_file(&native)?;
+    let case = match (&upper, &lower) {
+        (Some(a), Some(b)) => {
+            ensure!(a == b, "Conflicting Profiles.json and profiles.json");
+            if same_file(&manager.metadata()?, &native.metadata()?) {
+                IndexCase::Native
+            } else {
+                IndexCase::Both
+            }
+        }
+        (Some(_), None) => IndexCase::Manager,
+        (None, _) => IndexCase::Native,
+    };
+    Ok((case, lower.or(upper)))
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        !matches!(name, "" | "." | "..")
+            && !name.contains(['/', '\\', ':', '\0'])
+            && !name.eq_ignore_ascii_case(".modloader"),
+        "Invalid mod or profile name: {name:?}"
+    );
+    Ok(())
+}
+
+fn profile_path(dir: &Path, filename: &str) -> Result<PathBuf> {
+    validate_name(
+        filename
+            .strip_suffix(".json")
+            .context("Expected a JSON profile")?,
+    )?;
+    ensure!(
+        !filename.eq_ignore_ascii_case(MANAGER),
+        "Profile points to its own index"
+    );
+    Ok(dir.join(filename))
+}
+
+// Anchor each step to an open directory. A replaced parent or a symlink under
+// the game must never redirect profile writes to a different folder.
+fn directory(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    (left.dev(), left.ino()) == (right.dev(), right.ino())
+}
+
+fn open_dir(path: &Path) -> Result<File> {
+    let expected = path.symlink_metadata()?;
+    ensure!(
+        expected.is_dir(),
+        "Expected a directory at {}",
+        path.display()
+    );
+    let dir = File::open(path)?;
+    ensure!(same_file(&dir.metadata()?, &expected), "Directory changed");
+    Ok(dir)
+}
+
+fn profiles(game: &Path, create: bool) -> Result<Option<File>> {
+    let mut dir = open_dir(game)?;
+    for name in ["mods", ".modloader", "profiles"] {
+        let path = directory(&dir).join(name);
+        if !path.try_exists()? {
+            if !create {
+                return Ok(None);
+            }
+            fs::create_dir(&path)?;
+        }
+        dir = open_dir(&path)?;
+    }
+    Ok(Some(dir))
+}
+
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    let metadata = match path.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    ensure!(
+        metadata.is_file(),
+        "Expected a regular file at {}",
+        path.display()
+    );
+    Ok(Some(fs::read(path)?))
+}
+
+struct Edit {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+
+impl Edit {
+    // The manager does not participate in our directory lock. Check its
+    // last save both when publishing an edit and when undoing one.
+    fn publish(&self) -> Result<()> {
+        ensure!(
+            read_file(&self.path)? == self.before,
+            "Shadow profile changed during setup"
+        );
+        if let Some(bytes) = &self.after {
+            let dir = self.path.parent().context("Missing profile directory")?;
+            let mut tmp = NamedTempFile::new_in(dir)?;
+            tmp.write_all(bytes)?;
+            tmp.persist(&self.path)?;
+        } else {
+            fs::remove_file(&self.path)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Edits(Vec<Edit>);
+
+impl Edits {
+    fn write(
+        &mut self,
+        path: PathBuf,
+        before: Option<Vec<u8>>,
+        data: &impl Serialize,
+    ) -> Result<()> {
+        self.set(path, before, Some(serde_json::to_vec_pretty(data)?))
+    }
+
+    fn set(
+        &mut self,
+        path: PathBuf,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+    ) -> Result<()> {
+        if before != after {
+            let change = Edit {
+                path,
+                before,
+                after,
+            };
+            change.publish()?;
+            self.0.push(change);
+        }
+        Ok(())
+    }
+
+    fn run(edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let mut edits = Self::default();
+        edit(&mut edits).map_err(|error| edits.rollback(error))
+    }
+
+    fn rollback(self, mut cause: anyhow::Error) -> anyhow::Error {
+        for mut change in self.0.into_iter().rev() {
+            std::mem::swap(&mut change.before, &mut change.after);
+            if let Err(error) = change.publish() {
+                cause = cause.context(format!("Could not roll back profile changes: {error}"));
+            }
+        }
+        cause
+    }
+
+    // Publish the index last. A profile switch during setup invalidates the edit.
+    fn activate_index(&mut self, dir: &Path, expected: (IndexCase, Option<Vec<u8>>)) -> Result<()> {
+        ensure!(read_index(dir)? == expected, "Shadow profile index changed");
+        let native = dir.join(NATIVE);
+        match expected {
+            (_, None) => self.set(native, None, Some(DEFAULT_INDEX.to_vec())),
+            (IndexCase::Manager, _) => Ok(fs::rename(dir.join(MANAGER), native)?),
+            (IndexCase::Both, data) => self.set(dir.join(MANAGER), data, None),
+            (IndexCase::Native, _) => Ok(()),
+        }
+    }
+}
+
+/// Update the selected profile. The first setup for each profile records its original activation.
+pub fn apply(game: &Path, selected: &[&str], catalog: &[&str]) -> Result<()> {
+    for name in catalog {
+        validate_name(name)?;
+    }
+    let mut unique = BTreeSet::new();
+    for name in selected {
+        ensure!(
+            catalog.contains(name) && unique.insert(name),
+            "Invalid mod selection: {name}"
+        );
+    }
+    let handle = profiles(game, true)?.context("Missing profile directory")?;
+    handle.try_lock()?;
+    let dir = directory(&handle);
+    let (case, data) = read_index(&dir)?;
+    let index: Index = serde_json::from_slice(data.as_deref().unwrap_or(DEFAULT_INDEX))
+        .context("Invalid Shadow profile index")?;
+    let entry = index
+        .profiles_list
+        .get(index.profile_index)
+        .context("Invalid active profile index")?;
+    let path = profile_path(&dir, &entry.filename)?;
+    let previous = read_file(&path)?;
+    let mut profile = match &previous {
+        Some(bytes) => serde_json::from_slice(bytes).context("Invalid Shadow profile")?,
+        None => {
+            ensure!(data.is_none(), "Active Shadow profile is missing");
+            new_profile(game)
+        }
+    };
+
+    let backup_path = dir.join(BACKUP);
+    let recorded = read_file(&backup_path)?;
+    let mut backup = match &recorded {
+        Some(bytes) => parse_backup(&dir, bytes)?,
+        None => Backup {
+            profiles: BTreeMap::new(),
+            index: case,
+        },
+    };
+    let original = backup
+        .profiles
+        .entry(entry.filename.clone())
+        .or_insert_with(|| Original {
+            mods: profile.mods.clone(),
+            catalog: BTreeSet::new(),
+        });
+    original
+        .catalog
+        .extend(catalog.iter().map(|name| name.to_string()));
+    original.edit(&mut profile.mods, Some(selected));
+
+    Edits::run(|edits| {
+        edits.write(backup_path, recorded, &backup)?;
+        edits.write(path, previous, &profile)?;
+        edits.activate_index(&dir, (case, data))
+    })
+}
+
+/// Restore only managed mod activation, even if the user has switched profiles.
+pub fn restore(game: &Path) -> Result<bool> {
+    let Some(handle) = profiles(game, false)? else {
+        return Ok(false);
+    };
+    handle.try_lock()?;
+    let dir = directory(&handle);
+    let backup_path = dir.join(BACKUP);
+    let Some(bytes) = read_file(&backup_path)? else {
+        return Ok(false);
+    };
+    let backup = parse_backup(&dir, &bytes)?;
+    Edits::run(|edits| {
+        for (name, saved) in backup.profiles {
+            let path = profile_path(&dir, &name)?;
+            let data = read_file(&path)?.context("Managed Shadow profile is missing")?;
+            let mut profile: Profile = serde_json::from_slice(&data)?;
+            saved.edit(&mut profile.mods, None);
+            edits.write(path, Some(data), &profile)?;
+        }
+        edits.set(backup_path, Some(bytes), None)?;
+        if backup.index != IndexCase::Native {
+            let (case, data) = read_index(&dir)?;
+            let bytes = data.context("Managed Shadow profile index is missing")?;
+            ensure!(case == IndexCase::Native, "Shadow profile index changed");
+            let manager = dir.join(MANAGER);
+            if backup.index == IndexCase::Manager {
+                fs::rename(dir.join(NATIVE), manager)?;
+            } else {
+                edits.set(manager, None, Some(bytes))?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+/// Whether setup recorded an activation that can be restored.
+pub fn is_managed(game: &Path) -> bool {
+    let Ok(Some(dir)) = profiles(game, false) else {
+        return false;
+    };
+    directory(&dir)
+        .join(BACKUP)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+}
+
+#[cfg(test)]
+#[path = "shadow_profile_tests.rs"]
+mod tests;

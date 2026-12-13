@@ -15,7 +15,7 @@ fn marker(path: &Path, name: &str) -> bool {
     path.join(name).exists()
 }
 
-fn fake_runtimes(path: &Path, _app_id: u32) -> anyhow::Result<()> {
+fn fake_runtimes(path: &Path, _kind: GameKind) -> anyhow::Result<()> {
     if marker(path, "panic-dotnet") {
         panic!("runtime installer exploded");
     }
@@ -1813,4 +1813,74 @@ fn page_buttons_keep_their_ids_while_the_picture_loads() {
             .is_none()
     );
     assert_eq!(harness.get_by_label("‹").accesskit_node().id(), loading);
+}
+
+#[test]
+fn shadow_setup_has_no_sonic_steps_and_opens_the_manager_by_shortcut() -> anyhow::Result<()> {
+    let dir = game_dir(&["quiet-steam"]);
+    let mut setup = flow(GameKind::Shadow, dir.path(), work());
+    setup.resolution = Some((1280, 800));
+    let mut harness = harness(setup);
+    harness.get_by_label("SA Mod Manager");
+    harness.get_by_label(crate::steam::shadow::setup_message());
+    assert_eq!(
+        harness.state_mut().flow.pad_next_label(),
+        Some("Check Again")
+    );
+    std::fs::write(dir.path().join("proton-ready"), "")?;
+    act(&mut harness, |flow| flow.handle_pad(PadButton::Start));
+    assert_eq!(step_id(harness.state()), StepId::SelectMods);
+    assert_eq!(harness.state().flow.matching_preset(), Some(0));
+    assert_eq!(harness.state_mut().flow.pad_next_label(), Some("Install"));
+    let mods = harness.state().flow.selected_downloads();
+    assert_eq!(mods.len(), 4);
+    assert!(matches!(
+        mods[3].source,
+        common::ModSource::GameBananaVariant { tag: "16x10", .. }
+    ));
+    harness.get_by_label("Choosing a mod turns off any conflicting mods.");
+    act(&mut harness, |flow| flow.set_mod_selected(1, true));
+    assert_eq!(harness.state().flow.selected_mods, [3, 4, 5, 1]);
+    act(&mut harness, |flow| flow.set_mod_selected(0, true));
+    assert_eq!(harness.state().flow.selected_mods, [3, 4, 5, 0]);
+    press(&mut harness, "Preset");
+    press(&mut harness, "Original Enhanced");
+    assert_eq!(harness.state().flow.matching_preset(), Some(1));
+    act(&mut harness, |flow| flow.handle_pad(PadButton::Start));
+    run_until(&mut harness, "finish Shadow", |state| {
+        step_id(state) == StepId::Complete
+    });
+    harness.get_by_label(crate::steam::shadow::finish_message());
+    assert_eq!(
+        harness.state().flow.pad_action_label(),
+        Some("Open Manager")
+    );
+    let installed = std::fs::read_to_string(dir.path().join("installed.txt"))?;
+    assert!(installed.starts_with("UI Fixes,Model Fixes,SFX Overhaul,High(er) Res Textures,Remastered Flashbacks,A Rank Stars Fix\n1280x800"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("prefetched"))?, "6");
+    let id = crate::steam::shadow::launch_id(dir.path())?;
+    press(&mut harness, "Open Manager");
+    assert!(
+        harness
+            .state()
+            .events
+            .contains(&SetupEvent::OpenUri(format!("steam://rungameid/{id}")))
+    );
+    assert!(
+        !harness
+            .state()
+            .events
+            .iter()
+            .any(|event| matches!(event, SetupEvent::SaveLanguages(..)))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shadow_manager_path_that_steam_cannot_quote_never_opens_another_game() {
+    let mut setup = flow(GameKind::Shadow, Path::new("/tmp/game$invalid"), work());
+    setup.skip_to_the_last_step();
+    setup.play_in_steam();
+    assert!(setup.error.expect("path error").contains("quote"));
+    assert!(setup.events.is_empty());
 }
