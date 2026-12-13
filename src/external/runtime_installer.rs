@@ -154,9 +154,17 @@ pub fn is_dotnet_installed(prefix: &Path) -> bool {
 ///
 /// Must be called from a blocking thread (e.g. `gio::spawn_blocking`).
 pub fn install_for_game(game_path: &Path, kind: GameKind) -> Result<()> {
+    install_for_game_in(game_path, kind, &[])
+}
+
+pub(crate) fn install_for_game_in(
+    game_path: &Path,
+    kind: GameKind,
+    libraries: &[PathBuf],
+) -> Result<()> {
     match kind.app_id() {
         Some(id) => install_runtimes(game_path, id),
-        None => install_in_compat_data(&crate::steam::shadow::compat_data(game_path)?),
+        None => install_in_compat_data(&crate::steam::shadow::compat_data(game_path, libraries)?),
     }
 }
 

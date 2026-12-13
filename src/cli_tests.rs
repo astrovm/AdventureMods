@@ -2409,3 +2409,48 @@ fn shadow_cli_rejects_conflicts_before_any_download() -> anyhow::Result<()> {
     assert!(!tmp.path().join(".adventure-mods").exists());
     Ok(())
 }
+
+#[test]
+fn duplicate_shadow_targets_stop_before_steam_or_downloads() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    std::fs::write(tmp.path().join("ShadowRecomp"), b"\x7fELF")?;
+    let mut args = empty_setup_args();
+    args.game = Some("shadow".into());
+    args.game_path = Some(tmp.path().to_owned());
+    args.width = Some(1280);
+    args.height = Some(800);
+    args.mods = Some("ui-fixes,UI-FIXES".into());
+    let mut bytes = Vec::new();
+    let error =
+        super::run_setup(args, &mut CliOutput::new(&mut bytes, false)).expect_err("duplicate");
+    assert!(
+        error.to_string().contains("Duplicate mod install target"),
+        "{error}"
+    );
+    assert!(!tmp.path().join(".adventure-mods").exists());
+    Ok(())
+}
+
+#[test]
+fn shadow_cli_normalizes_aliases_in_both_setup_modes() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("Shadow");
+    let alias = tmp.path().join("alias");
+    std::fs::create_dir(&path)?;
+    std::fs::write(path.join("ShadowRecomp"), b"\x7fELF")?;
+    std::os::unix::fs::symlink(&path, &alias)?;
+    let prompt = MockPrompt {
+        select_result: 0,
+        multi_select_result: vec![],
+        confirm_result: true,
+    };
+    let mut args = empty_setup_args();
+    args.game_path = Some(alias);
+    let kind = GameKind::Shadow;
+    assert_eq!(super::resolve_game_path(&args, kind)?, path);
+    assert_eq!(
+        super::resolve_game_path_rich(&args, kind, None, &prompt)?,
+        path
+    );
+    Ok(())
+}

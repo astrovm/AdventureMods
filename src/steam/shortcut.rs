@@ -17,6 +17,7 @@ const EMPTY: &[u8] = b"\x00shortcuts\0\x08\x08";
 const MAX_DEPTH: usize = 64;
 
 struct Shortcut {
+    name: &'static str,
     exe: String,
     start_dir: String,
     id: u32,
@@ -41,16 +42,25 @@ impl Shortcut {
             "Missing manager file name"
         );
         let exe = format!("\"{path}\"");
+        let name = if manager
+            .ancestors()
+            .any(|dir| dir.ends_with(super::shadow::FLATPAK_DATA))
+        {
+            "Shadow Recompiled (Flatpak) - SA Mod Manager"
+        } else {
+            NAME
+        };
         // Steam accepts an explicit shortcut ID. Use the conventional CRC-32
         // of the exact stored Exe + AppName, with the non-Steam bit set.
         let mut crc = u32::MAX;
-        for byte in exe.bytes().chain(NAME.bytes()) {
+        for byte in exe.bytes().chain(name.bytes()) {
             crc ^= u32::from(byte);
             for _ in 0..8 {
                 crc = (crc >> 1) ^ if crc & 1 == 0 { 0 } else { 0xedb8_8320 };
             }
         }
         Ok(Self {
+            name,
             exe,
             start_dir: format!("\"{}\"", dir.display()),
             id: !crc | 0x8000_0000,
@@ -82,14 +92,15 @@ impl Shortcut {
             let name = entry.get("appname")?.string()?;
             let exe = entry.get("exe")?.string()?;
             let same_target = path_matches(exe, &self.exe);
-            if *id == self.id || name.eq_ignore_ascii_case(NAME.as_bytes()) || same_target {
+            if *id == self.id || name.eq_ignore_ascii_case(self.name.as_bytes()) || same_target {
                 ensure!(
                     !found
                         && *id == self.id
-                        && name == NAME.as_bytes()
+                        && name == self.name.as_bytes()
                         && same_target
                         && path_matches(entry.get("startdir")?.string()?, &self.start_dir),
-                    "An existing Steam shortcut conflicts with {NAME}"
+                    "An existing Steam shortcut conflicts with {}",
+                    self.name
                 );
                 found = true;
             }
@@ -102,7 +113,7 @@ impl Shortcut {
         out.extend(format!("\0{next}\0\x02appid\0").as_bytes());
         out.extend(self.id.to_le_bytes());
         for (key, value) in [
-            ("AppName", NAME),
+            ("AppName", self.name),
             ("Exe", &self.exe),
             ("StartDir", &self.start_dir),
             ("icon", ""),
@@ -338,9 +349,10 @@ fn mapping(text: &str, id: u32) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn recent_account(text: &str) -> Result<Option<u32>> {
+fn login_accounts(text: &str) -> Result<(Option<u32>, Vec<u32>)> {
     let users = text_root(text, "users")?;
     let mut recent = None;
+    let mut accounts = Vec::new();
     for (key, user) in users.fields {
         // Public individual SteamID64 = 0x01100001 followed by the account ID.
         let id = key.parse::<u64>()?;
@@ -350,6 +362,7 @@ fn recent_account(text: &str) -> Result<Option<u32>> {
                 .context("Invalid SteamID")?,
         )?;
         ensure!(account != 0, "Invalid Steam account");
+        accounts.push(account);
         if let Some(flag) = user.object()?.fields.get("mostrecent") {
             match flag.string()? {
                 b"0" => {}
@@ -361,7 +374,7 @@ fn recent_account(text: &str) -> Result<Option<u32>> {
             }
         }
     }
-    Ok(recent)
+    Ok((recent, accounts))
 }
 
 fn user_dir(root: &Path) -> Result<PathBuf> {
@@ -369,9 +382,11 @@ fn user_dir(root: &Path) -> Result<PathBuf> {
     require_dir(&userdata).context("Cannot access Steam's userdata directory")?;
     let login = read_file(&root.join("config/loginusers.vdf"))
         .context("Cannot read Steam loginusers.vdf")?;
-    if let Some(bytes) = login
-        && let Some(id) = recent_account(str::from_utf8(&bytes)?)?
-    {
+    let (recent, accounts) = match login {
+        Some(bytes) => login_accounts(str::from_utf8(&bytes)?)?,
+        None => (None, Vec::new()),
+    };
+    if let Some(id) = recent {
         let path = userdata.join(id.to_string());
         require_dir(&path).context("Cannot access the most recent Steam account")?;
         return Ok(path);
@@ -390,6 +405,10 @@ fn user_dir(root: &Path) -> Result<PathBuf> {
         let kind = entry.file_type()?;
         ensure!(!kind.is_symlink(), "Cannot verify a linked Steam account");
         if kind.is_dir() {
+            ensure!(
+                accounts.is_empty() || accounts.contains(&id),
+                "Steam login and userdata accounts do not match"
+            );
             ensure!(
                 candidate.replace(entry.path()).is_none(),
                 "Cannot determine the active Steam account"
@@ -498,6 +517,16 @@ fn install(
 /// directory when Steam has no recent flag. Refuse to replace a conflicting
 /// entry. Repeating registration also completes an interrupted installation.
 pub fn register(steam_root: &Path, manager: &Path) -> Result<()> {
+    configure(steam_root, manager, true).map(|_| ())
+}
+
+/// Reject ambiguous accounts, bad paths and ID conflicts before installing
+/// anything in the prefix. A check must not create files or directories.
+pub(super) fn validate(steam_root: &Path, manager: &Path) -> Result<bool> {
+    configure(steam_root, manager, false)
+}
+
+fn configure(steam_root: &Path, manager: &Path, write: bool) -> Result<bool> {
     let shortcut = Shortcut::for_manager(manager)?;
     let dir = steam_root.join("config");
     require_dir(&dir).context("Cannot access Steam's config directory")?;
@@ -509,18 +538,24 @@ pub fn register(steam_root: &Path, manager: &Path) -> Result<()> {
         mapping(str::from_utf8(&old)?, shortcut.id).context("Cannot configure Steam config.vdf")?;
 
     let user_config = user_dir(steam_root)?.join("config");
-    if !user_config.try_exists()? {
+    if user_config.try_exists()? {
+        require_dir(&user_config)?;
+    } else if write {
         fs::create_dir(&user_config)?;
     }
-    require_dir(&user_config)?;
     let path = user_config.join("shortcuts.vdf");
     let bytes = read_file(&path)?;
-    let pending = shortcut
+    let updated = shortcut
         .append(bytes.as_deref().unwrap_or(EMPTY))
-        .context("Cannot configure Steam shortcuts.vdf")?
+        .context("Cannot configure Steam shortcuts.vdf")?;
+    if !write {
+        return Ok(updated.is_none());
+    }
+    let pending = updated
         .map(|updated| Pending::stage(&path, bytes.as_deref(), &updated))
         .transpose()?;
-    install(&config, &old, new.as_deref(), pending)
+    install(&config, &old, new.as_deref(), pending)?;
+    Ok(true)
 }
 
 #[cfg(test)]

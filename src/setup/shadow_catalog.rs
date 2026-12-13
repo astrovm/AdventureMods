@@ -251,4 +251,39 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn all_selections_reject_exactly_the_known_collisions_in_either_order() {
+        let entries = RECOMMENDED_MODS;
+        for mask in 0..1_u16 << entries.len() {
+            let selected: Vec<_> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| (mask & (1 << i) != 0).then_some(m))
+                .collect();
+            let incompatible = mask & 1 != 0 && mask & 0b111_000_110 != 0;
+            assert_eq!(
+                check_selection(&selected).is_err(),
+                incompatible,
+                "{mask:09b}"
+            );
+            for (i, a) in selected.iter().enumerate() {
+                for b in &selected[i..] {
+                    assert_eq!(conflicts(a, b), conflicts(b, a));
+                }
+            }
+        }
+        let entry = flashbacks("4x3");
+        assert_eq!(entry.dir_name, Some("Remastered Flashbacks"));
+        assert_eq!(entry.name, RECOMMENDED_MODS[5].name);
+        assert_eq!(entry.slug, "remastered-flashbacks");
+        assert_eq!(
+            entry.source,
+            ModSource::GameBananaVariant {
+                item_type: "Mod",
+                item_id: 747389,
+                tag: "4x3"
+            }
+        );
+    }
 }

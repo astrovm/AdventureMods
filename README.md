@@ -1,8 +1,8 @@
 # Adventure Mods
 
-**The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux.**
+**Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux.**
 
-It finds your Steam installs and downloads community mods. It also handles mod managers, runtimes, resolution, load order and language settings, so you can play right away.
+Adventure Mods finds your games, downloads community mods and sets up SA Mod Manager. You can use each game on its own.
 
 <p align="center">
   <img src="data/screenshots/welcome.png" alt="Game list" width="400">
@@ -12,10 +12,10 @@ It finds your Steam installs and downloads community mods. It also handles mod m
 
 ## Before you start
 
-- **Steam** with Sonic Adventure DX (app 71250) and/or Sonic Adventure 2 (app 213610).
-- **Proton 10.0.** Force it for each game under Properties → Compatibility.
+Install Steam and **Proton 10.0** from **Library** → **Tools**. SA Mod Manager needs Proton 10.0. It can stop running with Proton 11, Experimental or Hotfix.
 
-Why Proton 10.0: Proton 11 and tools based on it (Hotfix, Experimental, many custom builds such as CachyOS) currently can't keep SA Mod Manager running.
+- **Sonic Adventure DX or Sonic Adventure 2**. Install the game in Steam. Force Proton 10.0 under **Properties** → **Compatibility**. Launch the game once and close it.
+- **Shadow Recompiled**. Install the [official Linux or Flatpak release](https://github.com/FoxWorkshop/ShadowRecomp/releases/latest) and follow its installer to supply your own game data. Only the mod manager uses Proton. You can play Shadow Recompiled directly on Linux.
 
 ## ⬇️ Install
 
@@ -39,7 +39,7 @@ Download the `.snap` for your computer from [GitHub Releases](https://github.com
 sudo snap install --dangerous AdventureMods-*.snap
 ```
 
-The snap can't open your Steam folder on its own. The first time, press **Grant Access** and select the folder it opens, or connect it in a terminal:
+The Snap needs access to your Steam folder. For Shadow Recompiled, select **Choose Steam Folder** during setup. Select the Steam folder that contains `config` and `userdata` so Adventure Mods can add a shortcut and a separate Proton prefix. For the two Sonic games, select **Grant Access** or connect the Snap interfaces in a terminal.
 
 ```sh
 snap connect adventure-mods:steam-config && snap connect adventure-mods:steam-games
@@ -51,14 +51,35 @@ Open **Adventure Mods** from your application menu and follow the setup wizard.
 
 It works with a controller too, so you can use it from the couch or in Steam Deck's Game Mode (add it to Steam as a non-Steam game). The D-pad or left stick moves, **A** selects, **B** goes back and **Start** continues.
 
+### Shadow Recompiled
+
+1. Sign in to the Steam account you want to use. Exit Steam completely so it can read the new shortcut when it starts again. On Steam Deck, do this in **Desktop Mode**.
+2. Open Adventure Mods and select **Shadow Recompiled**. Select **Choose Folder** for a custom location. Choose the folder containing the Linux executable `ShadowRecomp`.
+3. For the Flatpak game, select **Choose Flatpak Folder** if needed. Grant access to `~/.var/app/io.github.foxworkshop.shadowrecomp/data`. Adventure Mods remembers the folder.
+4. Select **Set Up**. If you have more than one Steam installation or need to grant access, select **Choose Steam Folder**. Choose the Steam folder that contains `config` and `userdata`.
+5. Select **Continue**, choose a preset or individual mods, then select **Install**. The game keeps its own language and display settings.
+6. Start the game directly or select **Open Manager**. In Steam, the shortcut opens SA Mod Manager under Proton 10.0. Use **Save & Play** to apply changes and start the game.
+
+| Preset | Included mods |
+| --- | --- |
+| **Shadow Reloaded** (default) | [Shadow Reloaded](https://gamebanana.com/mods/741459), which reworks missions and includes Model Fixes, plus the three shared mods below |
+| **Original Enhanced** | [UI Fixes](https://gamebanana.com/mods/745199), [Model Fixes](https://gamebanana.com/mods/744779), [A Rank Stars Fix](https://gamebanana.com/mods/754989) and the three shared mods below |
+| Both presets | [SFX Overhaul](https://gamebanana.com/mods/753099), [High(er) Res Textures](https://gamebanana.com/mods/742607) and [Remastered Flashbacks](https://gamebanana.com/mods/747389) |
+
+You can add [Adventure Camera](https://gamebanana.com/mods/742645) and [Shadow Retranslated](https://gamebanana.com/mods/745724) to **Original Enhanced**. Choosing a mod turns off conflicting mods. Remastered Flashbacks uses the closest available screen ratio, including 16:10 on Steam Deck.
+
+The native and Flatpak games have separate shortcuts. If you move the game, rename the old shortcut in Steam before you set up the new folder. Adventure Mods does not overwrite conflicting shortcuts. It also keeps mods you installed manually. Update those copies in SA Mod Manager.
+
+Close SA Mod Manager before changing the selection in Adventure Mods. **Restore** returns the catalog mods to their previous state in each profile you changed. It keeps personal mods, downloads, the manager and its Steam shortcut. The native executable stays in place.
+
 ## Features
 
-- **Finds your games.** Detects SADX and SA2 across all Steam library folders.
-- **Lots of mods.** Includes 30 SADX mods and 16 SA2 mods.
+- **Finds your games.** Detects SADX and SA2 in Steam libraries and Shadow Recompiled in common Linux folders.
+- **Lots of mods.** Includes 30 SADX mods, 16 SA2 mods and 9 Shadow Recompiled mods.
 - **SADX presets.** DX Enhanced and Dreamcast Restoration.
 - **One step.** Installs mod managers, mods and dependencies together.
-- **Good settings.** Sets your screen resolution, window mode and recommended settings.
-- **Your languages.** Saves subtitle and voice language per game.
+- **Good settings.** Configures screen resolution and window mode for both Sonic games.
+- **Your languages.** Saves the subtitle and voice languages for each Sonic game.
 - **Couch friendly.** Big text and buttons, with full controller support.
 - **Speaks your language.** English, Spanish, French, German, Italian and Japanese, following your system language.
 
@@ -83,7 +104,7 @@ flatpak run io.github.astrovm.AdventureMods setup
 | Command                      | What it does                                                                      |
 | ---------------------------- | --------------------------------------------------------------------------------- |
 | `detect`                     | Show detected game installs, their Proton status and inaccessible Steam libraries |
-| `list-mods --game sadx\|sa2` | List available presets and mods for a game                                        |
+| `list-mods --game sadx\|sa2\|shadow` | List available presets and mods for a game                                        |
 
 ```sh
 flatpak run io.github.astrovm.AdventureMods detect
@@ -100,18 +121,25 @@ Use these with `setup` for scripting. When game, path or mod selection is left o
 
 | Flag                         | What it does                                 |
 | ---------------------------- | -------------------------------------------- |
-| `--game sadx\|sa2`           | Select the game                              |
-| `--game-path /path`          | Override Steam detection                     |
-| `--preset "Name"`            | Named preset (SADX only)                     |
-| `--all-mods`                 | Install all recommended mods                 |
-| `--mods slug1,slug2`         | Install specific mods by slug                |
+| `--game sadx\|sa2\|shadow`           | Select the game                              |
+| `--game-path /path`          | Select an installation folder                     |
+| `--preset "Name"`            | Named preset (SADX or Shadow Recompiled)                     |
+| `--all-mods`                 | Install all recommended SADX or SA2 mods                 |
+| `--mods slug1,slug2`         | Select mods by slug, or `none` for Shadow                |
 | `--subtitle-language`        | Select subtitles                             |
 | `--voice-language`           | Select `japanese` or `english` voices        |
-| `--width`, `--height`        | Override the detected resolution             |
+| `--width`, `--height`        | Set resolution or choose the Flashbacks variant             |
 | `--libraryfolders-vdf /path` | Use a specific `libraryfolders.vdf` file     |
-| `--steam-library /path`      | Add an extra Steam library root (repeatable) |
+| `--steam-library /path`      | Add a Steam library or select the Steam client folder for Shadow |
 
-Subtitle languages:
+For Shadow Recompiled, use `--game-path` to choose between installations. If you use both Flatpaks, grant access once with **Choose Flatpak Folder**. You can also grant access for one command.
+
+```sh
+flatpak run --filesystem="$HOME/.var/app/io.github.foxworkshop.shadowrecomp/data" \
+  io.github.astrovm.AdventureMods detect
+```
+
+The two Sonic games support these subtitle languages.
 
 | Game | Languages                                                         |
 | ---- | ----------------------------------------------------------------- |
@@ -120,6 +148,10 @@ Subtitle languages:
 
 ```sh
 flatpak run io.github.astrovm.AdventureMods setup --game sadx --preset "DX Enhanced"
+flatpak run io.github.astrovm.AdventureMods list-mods --game shadow
+flatpak run io.github.astrovm.AdventureMods setup --game shadow --preset "Original Enhanced"
+flatpak run io.github.astrovm.AdventureMods setup --game shadow --mods none
+flatpak run io.github.astrovm.AdventureMods restore --game shadow
 flatpak run io.github.astrovm.AdventureMods setup --help
 ```
 
@@ -191,3 +223,7 @@ The app's text lives in gettext catalogs in `po/`, built into the binary.
 Mark text in code with `tr!`, `trc!` (with a context), `trf!` (with `{name}` values) or `trn!` (with a count).
 
 </details>
+
+## Credits
+
+The Shadow Recompiled cover uses the [official installer artwork](https://github.com/FoxWorkshop/ShadowRecompResources/blob/master/images/installer/installer_bg.png). The mod previews come from the authors’ GameBanana pages linked above.

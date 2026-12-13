@@ -1974,3 +1974,125 @@ fn a_snap_blocked_library_with_the_manifest_drops_stale_listings() {
     let libraries: Vec<_> = inaccessible.iter().map(|game| &game.library_path).collect();
     assert_eq!(libraries, vec![&blocked]);
 }
+
+#[test]
+fn shadow_is_checked_outside_the_steam_store_scan() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let steam = home.path().join(".local/share/Steam");
+    let game = home.path().join("Games/ShadowRecomp");
+    std::fs::create_dir_all(&game)?;
+    std::fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    std::fs::create_dir_all(steam.join("config"))?;
+    std::fs::create_dir_all(steam.join("userdata/42"))?;
+    std::fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    std::fs::create_dir_all(&bin)?;
+    std::fs::write(bin.join("wine64"), "stub")?;
+    let vdf = mock_vdf(steam.to_str().expect("path"), &["0", "213610"]);
+    let kind = GameKind::Shadow;
+    let (paths, inaccessible) = find_all_games_in_libraries(&vdf, kind);
+    assert!(paths.is_empty() && inaccessible.is_empty());
+    assert_eq!(
+        game_executable_path(&steam, kind),
+        steam.join("steamapps/common/ShadowRecomp/ShadowRecomp")
+    );
+    let status = with_environments(
+        &[
+            ("SNAP_REAL_HOME", None),
+            ("HOME", Some(home.path())),
+            ("XDG_CONFIG_HOME", Some(home.path())),
+        ],
+        || crate::setup::common::steam_config_status(&Game { kind, path: game }),
+    );
+    assert!(status.ready, "{}", status.message);
+    assert!(!status.version_unknown);
+    assert_eq!(status.message, crate::steam::shadow::setup_message());
+    assert!(!steam.join("userdata/42/config").exists());
+    Ok(())
+}
+
+#[test]
+fn shadow_uses_the_granted_steam_client_and_host_game_path() -> anyhow::Result<()> {
+    use crate::setup::{config, shadow_profile};
+    use crate::steam::shadow;
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let portal = tmp.path().join("run/user/1000/doc/token/data");
+    let host = tmp.path().join("real home").join(shadow::FLATPAK_DATA);
+    let steam = tmp.path().join("custom/Steam");
+    let alias = tmp.path().join("link");
+    fs::create_dir_all(portal.join("game"))?;
+    set_host_path_xattr(&portal, &host);
+    fs::create_dir_all(steam.join("config"))?;
+    fs::create_dir_all(steam.join("userdata/42"))?;
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "stub")?;
+    std::os::unix::fs::symlink(&steam, &alias)?;
+    let game = shadow::detect(None, std::slice::from_ref(&portal))
+        .pop()
+        .expect("game");
+    assert_eq!(game.path, portal);
+    assert_eq!(shadow::host_path(&game.path), host);
+    let client = shadow::check_setup(&portal, &[steam.clone(), alias])?;
+    assert_eq!(client.root, steam);
+    assert!(!client.registered);
+    let logs = steam.join("logs");
+    fs::create_dir(&logs)?;
+    let lock = fs::File::create(logs.join("compat_log.txt"))?;
+    lock.lock_shared()?;
+    let busy = shadow::register(&portal, client).expect_err("Steam started during setup");
+    assert!(busy.to_string().contains("Exit Steam"));
+    assert!(!steam.join("userdata/42/config").exists());
+    drop(lock);
+    with_environments(
+        &[
+            ("HOME", Some(tmp.path())),
+            ("XDG_CONFIG_HOME", Some(tmp.path())),
+        ],
+        || -> anyhow::Result<()> {
+            let mut settings = config::app_settings().expect("isolated settings");
+            settings.set(
+                "shadow-steam-folder",
+                crate::settings::Value::String(steam.display().to_string()),
+            );
+            let client = shadow::check_setup(&portal, &[])?;
+            assert_eq!(client.root, steam);
+            shadow::register(&portal, client)?;
+            assert!(shadow::check_setup(&portal, &[])?.registered);
+            Ok(())
+        },
+    )?;
+    let shortcuts = fs::read(steam.join("userdata/42/config/shortcuts.vdf"))?;
+    let vdf = String::from_utf8_lossy(&shortcuts);
+    assert!(vdf.contains(&format!(
+        "\"{}/.adventure-mods/manager/SAModManager.exe\"",
+        host.display()
+    )));
+    assert!(vdf.contains("Shadow Recompiled (Flatpak) - SA Mod Manager"));
+    assert!(!vdf.contains("doc/token"));
+    assert_eq!(shadow::launch_id(&portal)?, shadow::launch_id(&host)?);
+    config::write_manager_json(&portal, GameKind::Shadow)?;
+    shadow_profile::apply(&portal, &[], &[])?;
+    let read = |file: &str| -> anyhow::Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&fs::read(portal.join(file))?)?)
+    };
+    let wine = format!("Z:{}", host.display().to_string().replace('/', "\\"));
+    assert_eq!(
+        read(".adventure-mods/manager/SAManager/Manager.json")?["GameEntries"][0]["Directory"],
+        wine
+    );
+    assert_eq!(
+        read("mods/.modloader/profiles/Default.json")?["GamePath"],
+        wine
+    );
+    assert!(!host.exists());
+    Ok(())
+}

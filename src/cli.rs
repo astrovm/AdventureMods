@@ -272,7 +272,10 @@ fn run_detect(args: DetectArgs, out: &mut CliOutput) -> Result<()> {
                 game.kind.name(),
                 out.path(&display_path(&game.path))
             ))?;
-            out.writeln(&format!("  {}", common::steam_config_message(game)))?;
+            out.writeln(&format!(
+                "  {}",
+                common::steam_config_status_in(game, &args.steam_libraries).message
+            ))?;
         }
     }
 
@@ -344,8 +347,8 @@ fn run_restore(args: RestoreArgs, out: &mut CliOutput) -> Result<()> {
     for change in &report.changes {
         out.writeln(&format!("  {change}"))?;
     }
-    if report.needs_steam_verify
-        && let Some(uri) = crate::setup::restore::steam_verify_uri(game_kind)
+    if let Some(uri) =
+        crate::setup::restore::steam_verify_uri(game_kind).filter(|_| report.needs_steam_verify)
     {
         out.writeln(&trf!(
             "The game was converted to the 2004 version. Verify its files in Steam to get the Steam version back: {uri}",
@@ -413,8 +416,9 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
     )?;
 
     if game_kind == GameKind::Shadow {
+        pipeline::reject_duplicate_install_targets(&selected_mods)?;
         shadow_catalog::check_selection(&selected_mods)?;
-        shadow::check_setup(&game_path)?;
+        shadow::check_setup(&game_path, &args.detect.steam_libraries)?;
         out.writeln(shadow::setup_message())?;
     }
     if rich_prompts {
@@ -466,7 +470,11 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
                 match action {
                     SetupAction::InstallDotnet => {
                         run_setup_step(out, step_index, total_steps, label, || {
-                            runtime_installer::install_for_game(&game_path, game_kind)
+                            runtime_installer::install_for_game_in(
+                                &game_path,
+                                game_kind,
+                                &args.detect.steam_libraries,
+                            )
                         })?;
                     }
                     SetupAction::ConvertSteam => {
@@ -476,7 +484,12 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
                     }
                     SetupAction::InstallModManager => {
                         run_download_step(out, step_index, total_steps, label, |progress_fn| {
-                            common::install_mod_manager(&game_path, game_kind, progress_fn)
+                            common::install_mod_manager_in(
+                                &game_path,
+                                game_kind,
+                                progress_fn,
+                                &args.detect.steam_libraries,
+                            )
                         })?;
                     }
                     SetupAction::InstallMods => {
@@ -877,8 +890,7 @@ fn resolve_game_path_rich(
     prompt: &dyn Prompt,
 ) -> Result<PathBuf> {
     if let Some(path) = &args.game_path {
-        validate_game_path(game_kind, path)?;
-        return Ok(path.clone());
+        return validate_game_path(game_kind, path);
     }
 
     let detected_now;
@@ -1147,7 +1159,7 @@ fn resolve_game_kind(args: &SetupArgs) -> Result<GameKind> {
     ));
 }
 
-fn validate_game_path(game_kind: GameKind, path: &std::path::Path) -> Result<()> {
+fn validate_game_path(game_kind: GameKind, path: &std::path::Path) -> Result<PathBuf> {
     ensure!(
         path.is_dir(),
         trf!(
@@ -1163,7 +1175,7 @@ fn validate_game_path(game_kind: GameKind, path: &std::path::Path) -> Result<()>
         GameKind::SA2 => path.join("sonic2app.exe").is_file(),
         GameKind::Shadow => {
             return if shadow::is_install(path) {
-                Ok(())
+                Ok(library::try_canonicalize(path))
             } else {
                 Err(anyhow!(shadow::folder_hint()))
             };
@@ -1179,7 +1191,7 @@ fn validate_game_path(game_kind: GameKind, path: &std::path::Path) -> Result<()>
         )
     );
 
-    Ok(())
+    Ok(path.to_path_buf())
 }
 
 fn resolve_game_path(args: &SetupArgs, game_kind: GameKind) -> Result<PathBuf> {
@@ -1192,8 +1204,7 @@ fn resolve_game_path_from(
     game_kind: GameKind,
 ) -> Result<PathBuf> {
     if let Some(path) = game_path {
-        validate_game_path(game_kind, path)?;
-        return Ok(path.clone());
+        return validate_game_path(game_kind, path);
     }
 
     let detected = detect_games_strict(detect)?;

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{BACKUP, apply, is_managed, restore};
 
 const DIR: &str = "mods/.modloader/profiles";
-const CATALOG: &[&str] = &["Wide", "Classic", "Fixes"];
+const CATALOG: &[&str] = &["High-Res", "reloaded", "ui-fixes"];
 
 fn game_with_profiles() -> Result<(tempfile::TempDir, PathBuf)> {
     let game = tempfile::tempdir()?;
@@ -55,15 +55,15 @@ fn manager_and_native_loader_use_the_same_non_default_profile() -> Result<()> {
         "SettingsVersion": 1,
         "TestSpawn": {"UseLevel": true, "UseEvent": false, "LevelIndex": 5, "EventIndex": -1},
         "GamePath": r"Z:\tmp\game",
-        "EnabledMods": ["Fixture", "Classic"],
+        "EnabledMods": ["Fixture", "reloaded"],
         "EnabledCodes": ["RunFast"],
-        "ModsList": ["Fixture", "Classic", "Disabled"],
+        "ModsList": ["Fixture", "reloaded", "Disabled"],
         "Future": {"value": 123}
     });
     fs::write(dir.join("My setup.json"), custom.to_string())?;
-    apply(game.path(), &["Fixes", "Wide"], CATALOG)?;
-    custom["EnabledMods"] = json!(["Fixture", "Fixes", "Wide"]);
-    custom["ModsList"] = json!(["Fixture", "Disabled", "Fixes", "Wide"]);
+    apply(game.path(), &["ui-fixes", "High-Res"], CATALOG)?;
+    custom["EnabledMods"] = json!(["Fixture", "ui-fixes", "High-Res"]);
+    custom["ModsList"] = json!(["Fixture", "Disabled", "ui-fixes", "High-Res"]);
     assert_eq!(native_profile(&dir)?, custom);
     assert_eq!(read(&dir.join("profiles.json"))?, index);
     assert!(!dir.join("Profiles.json").exists());
@@ -80,7 +80,7 @@ fn fresh_setup_matches_manager_139_and_restore_disables_only_managed_mods() -> R
     assert!(!restore(game.path())?);
     assert!(!dir.exists());
 
-    apply(game.path(), &["Wide", "Fixes"], CATALOG)?;
+    apply(game.path(), &["High-Res", "ui-fixes"], CATALOG)?;
     assert!(is_managed(game.path()));
     let expected_index = json!({
         "ProfileIndex": 0, "ProfilesList": [{"Name": "Default", "Filename": "Default.json"}]
@@ -91,18 +91,18 @@ fn fresh_setup_matches_manager_139_and_restore_disables_only_managed_mods() -> R
         "SettingsVersion": 1,
         "TestSpawn": {"UseLevel": false, "UseEvent": false, "LevelIndex": -1, "EventIndex": -1},
         "GamePath": format!("Z:{}", game.path().canonicalize()?.display().to_string().replace('/', "\\")),
-        "EnabledMods": ["Wide", "Fixes"], "EnabledCodes": [], "ModsList": ["Wide", "Fixes"]
+        "EnabledMods": ["High-Res", "ui-fixes"], "EnabledCodes": [], "ModsList": ["High-Res", "ui-fixes"]
     });
     assert_eq!(native_profile(&dir)?, expected);
 
     let mut edited = expected;
-    edited["EnabledMods"] = json!(["Wide", "New user mod", "Fixes"]);
+    edited["EnabledMods"] = json!(["High-Res", "New user mod", "ui-fixes"]);
     edited["EnabledCodes"] = json!(["New code"]);
     edited["TestSpawn"]["UseEvent"] = json!(true);
-    edited["ModsList"] = json!(["New user mod", "Wide", "Fixes", "Inactive"]);
+    edited["ModsList"] = json!(["New user mod", "High-Res", "ui-fixes", "Inactive"]);
     fs::write(dir.join("Default.json"), edited.to_string())?;
-    fs::create_dir_all(game.path().join("mods/Wide/save"))?;
-    let save = game.path().join("mods/Wide/save/progress.bin");
+    fs::create_dir_all(game.path().join("mods/High-Res/save"))?;
+    let save = game.path().join("mods/High-Res/save/progress.bin");
     fs::write(&save, "progress")?;
     assert!(restore(game.path())?);
     edited["EnabledMods"] = json!(["New user mod"]);
@@ -126,33 +126,33 @@ fn reapply_preserves_the_first_activation_per_profile_and_later_manager_saves() 
         "Future": 2
     });
     let original = json!({
-        "EnabledMods": ["Classic", "User", "Fixes", "Other"],
-        "ModsList": ["Disabled", "User", "Fixes", "Other", "Classic"],
+        "EnabledMods": ["reloaded", "User", "ui-fixes", "Other"],
+        "ModsList": ["Disabled", "User", "ui-fixes", "Other", "reloaded"],
         "EnabledCodes": ["Original"]
     });
     fs::write(dir.join("Profiles.json"), index.to_string())?;
     fs::write(dir.join("Default.json"), original.to_string())?;
     let custom = json!({"EnabledMods":["User2"],"ModsList":["User2","Disabled2"]});
     fs::write(dir.join("Custom.json"), custom.to_string())?;
-    apply(game.path(), &["Wide"], CATALOG)?;
+    apply(game.path(), &["High-Res"], CATALOG)?;
     assert_eq!(
         native_profile(&dir)?["EnabledMods"],
-        json!(["User", "Other", "Wide"])
+        json!(["User", "Other", "High-Res"])
     );
-    apply(game.path(), &["Wide"], CATALOG)?;
-    apply(game.path(), &["Next"], &["Next"])?;
+    apply(game.path(), &["High-Res"], CATALOG)?;
+    apply(game.path(), &["SFX Overhaul"], &["SFX Overhaul"])?;
     assert_eq!(
         native_profile(&dir)?["EnabledMods"],
-        json!(["User", "Other", "Next"])
+        json!(["User", "Other", "SFX Overhaul"])
     );
 
     index["ProfileIndex"] = json!(1);
     fs::write(dir.join("profiles.json"), index.to_string())?;
     assert_eq!(native_profile(&dir)?, custom);
-    apply(game.path(), &["Fixes"], CATALOG)?;
+    apply(game.path(), &["ui-fixes"], CATALOG)?;
     assert_eq!(
         native_profile(&dir)?["EnabledMods"],
-        json!(["User2", "Fixes"])
+        json!(["User2", "ui-fixes"])
     );
     assert!(restore(game.path())?);
     assert_eq!(read(&dir.join("Default.json"))?, original);
@@ -172,7 +172,10 @@ fn lowercase_only_or_identical_indexes_follow_the_active_profile() -> Result<()>
         if duplicate {
             fs::write(dir.join("Profiles.json"), index)?;
         }
-        fs::write(dir.join("Solo.json"), r#"{"EnabledMods":["Fixes","User"]}"#)?;
+        fs::write(
+            dir.join("Solo.json"),
+            r#"{"EnabledMods":["ui-fixes","User"]}"#,
+        )?;
         apply(game.path(), &[], CATALOG)?;
         assert_eq!(native_profile(&dir)?["EnabledMods"], json!(["User"]));
         assert_eq!(fs::read(dir.join("profiles.json"))?, index);
@@ -188,7 +191,7 @@ fn lowercase_only_or_identical_indexes_follow_the_active_profile() -> Result<()>
         }
         assert_eq!(
             native_profile(&dir)?["EnabledMods"],
-            json!(["Fixes", "User"])
+            json!(["ui-fixes", "User"])
         );
     }
     Ok(())
@@ -209,7 +212,7 @@ fn bad_input_does_not_overwrite_user_files() -> Result<()> {
         r#"{"ProfilesList":[{}]}"#,
     ] {
         fs::write(&index, bad)?;
-        assert!(apply(game.path(), &["Wide"], CATALOG).is_err(), "{bad}");
+        assert!(apply(game.path(), &["High-Res"], CATALOG).is_err(), "{bad}");
         assert_eq!(fs::read_to_string(&index)?, bad);
         assert_eq!(fs::read(dir.join("Default.json"))?, b"{}");
         assert!(!is_managed(game.path()));
@@ -232,7 +235,10 @@ fn bad_input_does_not_overwrite_user_files() -> Result<()> {
         assert!(super::profile_path(&dir, name).is_err(), "{name:?}");
         let bad = json!({"ProfilesList":[{"Filename":name}]}).to_string();
         fs::write(&index, &bad)?;
-        assert!(apply(game.path(), &["Wide"], CATALOG).is_err(), "{name:?}");
+        assert!(
+            apply(game.path(), &["High-Res"], CATALOG).is_err(),
+            "{name:?}"
+        );
         assert_eq!(fs::read_to_string(&index)?, bad);
     }
     let valid = r#"{"ProfilesList":[{"Filename":"Default.json"}]}"#;
@@ -261,7 +267,7 @@ fn bad_input_does_not_overwrite_user_files() -> Result<()> {
 fn rejects_unknown_duplicate_or_unsafe_selections() -> Result<()> {
     let game = tempfile::tempdir()?;
     assert!(apply(game.path(), &["Other"], CATALOG).is_err());
-    assert!(apply(game.path(), &["Wide", "Wide"], CATALOG).is_err());
+    assert!(apply(game.path(), &["High-Res", "High-Res"], CATALOG).is_err());
     for name in ["", ".", "..", "a/b", r"a\b", "C:file", "a\0b", ".MODLOADER"] {
         assert!(apply(game.path(), &[name], &[name]).is_err(), "{name:?}");
     }
@@ -285,7 +291,7 @@ fn never_writes_through_symlinks() -> Result<()> {
         fs::create_dir_all(link.parent().context("Missing parent")?)?;
         symlink(outside.path(), &link)?;
         let game = root.path().join("game");
-        assert!(apply(&game, &["Fixes"], CATALOG).is_err(), "{name}");
+        assert!(apply(&game, &["ui-fixes"], CATALOG).is_err(), "{name}");
         assert!(restore(&game).is_err(), "{name}");
         assert!(!is_managed(&game));
         assert_eq!(fs::read_dir(outside.path())?.count(), 0);
@@ -297,14 +303,17 @@ fn never_writes_through_symlinks() -> Result<()> {
     for name in ["Profiles.json", "profiles.json", "Default.json", BACKUP] {
         let (game, dir) = game_with_profiles()?;
         symlink(&external, dir.join(name))?;
-        assert!(apply(game.path(), &["Fixes"], CATALOG).is_err(), "{name}");
+        assert!(
+            apply(game.path(), &["ui-fixes"], CATALOG).is_err(),
+            "{name}"
+        );
         assert!(dir.join(name).is_symlink());
         assert!(!is_managed(game.path()));
         assert_eq!(fs::read_to_string(&external)?, initial);
     }
 
     let game = tempfile::tempdir()?;
-    apply(game.path(), &["Fixes"], CATALOG)?;
+    apply(game.path(), &["ui-fixes"], CATALOG)?;
     let path = game.path().join(DIR).join("Default.json");
     fs::remove_file(&path)?;
     symlink(&external, &path)?;
@@ -338,7 +347,7 @@ fn failed_write_rolls_back_new_and_existing_files() -> Result<()> {
 fn corrupt_or_malicious_recovery_data_never_changes_the_profile_or_escapes() -> Result<()> {
     let game = tempfile::tempdir()?;
     let dir = game.path().join(DIR);
-    apply(game.path(), &["Wide"], CATALOG)?;
+    apply(game.path(), &["High-Res"], CATALOG)?;
     let marker = dir.join(BACKUP);
     let saved = read(&marker)?;
     let profile = fs::read(dir.join("Default.json"))?;
@@ -355,7 +364,7 @@ fn corrupt_or_malicious_recovery_data_never_changes_the_profile_or_escapes() -> 
         json!({"profiles":{}, "index":"Manager"}).to_string(),
     ] {
         fs::write(&marker, &data)?;
-        assert!(apply(game.path(), &["Classic"], CATALOG).is_err());
+        assert!(apply(game.path(), &["reloaded"], CATALOG).is_err());
         assert!(restore(game.path()).is_err());
         assert_eq!(fs::read(&external)?, profile);
         assert_eq!(fs::read(dir.join("Default.json"))?, profile);
@@ -376,7 +385,7 @@ fn index_changed_by_another_writer_aborts_restore_without_partial_edits() -> Res
         r#"{"ProfilesList":[{"Filename":"Default.json"}]}"#,
     )?;
     fs::write(dir.join("Default.json"), "{}")?;
-    apply(game.path(), &["Fixes"], CATALOG)?;
+    apply(game.path(), &["ui-fixes"], CATALOG)?;
     let original = fs::read(dir.join("Default.json"))?;
     let manager = dir.join("Profiles.json");
     fs::write(&manager, "independent")?;
@@ -392,7 +401,7 @@ proptest::proptest! {
     fn round_trip_preserves_all_original_positions(
         entries in proptest::collection::vec(0_u8..6, 0..30)
     ) {
-        let names = ["Classic", "Fixes", "Wide", "User", "Other", "Extra"];
+        let names = ["reloaded", "ui-fixes", "High-Res", "User", "Other", "Extra"];
         let mut mods = super::Mods {
             enabled_mods: entries.iter().map(|&i| names[usize::from(i)].to_owned()).collect(),
             mods_list: entries.iter().rev().map(|&i| names[usize::from(i)].to_owned()).collect(),
@@ -401,8 +410,8 @@ proptest::proptest! {
             mods: mods.clone(),
             catalog: CATALOG.iter().map(|s| s.to_string()).collect(),
         };
-        original.edit(&mut mods, Some(&["Wide", "Fixes"]));
-        proptest::prop_assert!(mods.enabled_mods.ends_with(&["Wide".into(), "Fixes".into()]));
+        original.edit(&mut mods, Some(&["High-Res", "ui-fixes"]));
+        proptest::prop_assert!(mods.enabled_mods.ends_with(&["High-Res".into(), "ui-fixes".into()]));
         original.edit(&mut mods, None);
         proptest::prop_assert_eq!(mods.enabled_mods, original.mods.enabled_mods);
         proptest::prop_assert_eq!(mods.mods_list, original.mods.mods_list);
@@ -431,8 +440,8 @@ fn a_new_manager_profile_with_keep_mods_unchecked_has_null_lists() -> Result<()>
         &path,
         r#"{"EnabledMods":null,"EnabledCodes":null,"ModsList":[]}"#,
     )?;
-    apply(game.path(), &["Classic"], CATALOG)?;
-    assert_eq!(read(&path)?["EnabledMods"], json!(["Classic"]));
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    assert_eq!(read(&path)?["EnabledMods"], json!(["reloaded"]));
     assert_eq!(read(&path)?["EnabledCodes"], Value::Null);
     assert!(restore(game.path())?);
     assert_eq!(read(&path)?["EnabledMods"], json!([]));
@@ -459,8 +468,8 @@ fn two_spellings_of_one_file_do_not_cause_an_unlink() -> Result<()> {
     // Model a case-insensitive volume on a case-sensitive test filesystem.
     fs::hard_link(&lower, &upper)?;
     fs::write(dir.join("Default.json"), "{}")?;
-    apply(game.path(), &["Fixes"], CATALOG)?;
-    assert_eq!(native_profile(&dir)?["EnabledMods"], json!(["Fixes"]));
+    apply(game.path(), &["ui-fixes"], CATALOG)?;
+    assert_eq!(native_profile(&dir)?["EnabledMods"], json!(["ui-fixes"]));
     assert_eq!(fs::read(&upper)?, index);
     assert!(restore(game.path())?);
     assert_eq!(fs::read(&lower)?, index);
@@ -479,7 +488,7 @@ fn rollback_preserves_a_later_manager_save_and_undoes_the_other_writes() -> Resu
         edits.write(
             profile.clone(),
             Some(b"{}".to_vec()),
-            &json!({"EnabledMods":["Fixes"]}),
+            &json!({"EnabledMods":["ui-fixes"]}),
         )?;
         fs::write(&profile, r#"{"EnabledMods":["User"]}"#)?;
         anyhow::bail!("simulated failure after manager save")
@@ -508,7 +517,7 @@ fn a_profile_switch_during_setup_cancels_activation() -> Result<()> {
         edits.write(
             default.clone(),
             Some(b"{}".to_vec()),
-            &json!({"EnabledMods":["Fixes"]}),
+            &json!({"EnabledMods":["ui-fixes"]}),
         )?;
         fs::write(&manager, profiles.to_string())?;
         edits.activate_index(&dir, initial)
@@ -523,14 +532,48 @@ fn a_profile_switch_during_setup_cancels_activation() -> Result<()> {
 #[test]
 fn a_second_setup_or_restore_cannot_race_the_first() -> Result<()> {
     let (game, dir) = game_with_profiles()?;
-    apply(game.path(), &["Wide"], CATALOG)?;
+    apply(game.path(), &["High-Res"], CATALOG)?;
     let active = fs::File::open(&dir)?;
     active.try_lock()?;
-    assert!(apply(game.path(), &["Classic"], CATALOG).is_err());
+    assert!(apply(game.path(), &["reloaded"], CATALOG).is_err());
     assert!(restore(game.path()).is_err());
-    assert_eq!(native_profile(&dir)?["EnabledMods"], json!(["Wide"]));
+    assert_eq!(native_profile(&dir)?["EnabledMods"], json!(["High-Res"]));
     assert!(is_managed(game.path()));
     drop(active);
     assert!(restore(game.path())?);
+    Ok(())
+}
+
+#[test]
+fn an_altered_backup_cannot_claim_user_mods() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], &["reloaded"])?;
+    let backup = dir.join(BACKUP);
+    let before = fs::read(dir.join("Default.json"))?;
+    let edit = fs::read_to_string(&backup)?.replace("reloaded", "User mod");
+    fs::write(&backup, &edit)?;
+    assert!(restore(game.path()).is_err());
+    assert!(apply(game.path(), &[], &["reloaded"]).is_err());
+    assert_eq!(fs::read(dir.join("Default.json"))?, before);
+    assert_eq!(fs::read_to_string(backup)?, edit);
+    Ok(())
+}
+
+#[test]
+fn a_profile_keeps_its_permissions_and_read_only_files_block_the_edit() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (game, dir) = game_with_profiles()?;
+    let profile = dir.join("Default.json");
+    let content = r#"{"EnabledMods":["User mod"]}"#;
+    fs::write(&profile, content)?;
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o444))?;
+    assert!(apply(game.path(), &["reloaded"], &["reloaded"]).is_err());
+    assert_eq!(fs::read_to_string(&profile)?, content);
+    assert!(!dir.join(BACKUP).exists());
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o640))?;
+    apply(game.path(), &["reloaded"], &["reloaded"])?;
+    assert_eq!(profile.metadata()?.permissions().mode() & 0o777, 0o640);
+    restore(game.path())?;
+    assert_eq!(profile.metadata()?.permissions().mode() & 0o777, 0o640);
     Ok(())
 }

@@ -71,7 +71,7 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
 
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
-    let steam = home.join(".local/share/Steam");
+    let steam = home.join("Alternate Steam");
     fs::create_dir_all(steam.join("userdata/21"))?;
     fs::create_dir_all(steam.join("config"))?;
     fs::write(
@@ -84,6 +84,8 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
     let game = home.join("My Games/Shadow");
     fs::create_dir_all(&game)?;
     fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let alias = home.join("Alias");
+    std::os::unix::fs::symlink(&game, &alias)?;
     let fixture = support::steam_fixture::create_sa2_fixture();
     let flashbacks = fixture
         .extract_root
@@ -121,7 +123,9 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
                 "800",
                 "--game-path",
             ])
-            .arg(&game)
+            .arg(&alias)
+            .arg("--steam-library")
+            .arg(&steam)
             .env("ADVENTURE_MODS_7ZZ", &fixture.fake_7zz)
             .env("ADVENTURE_MODS_URL_SA_MOD_MANAGER", server.url("/manager"))
             .env(
@@ -190,7 +194,7 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
     assert_eq!(first, fs::read(&shortcut)?);
     let result = cli(home)
         .args(["restore", "--game", "shadow", "--game-path"])
-        .arg(&game)
+        .arg(&alias)
         .output()?;
     assert!(
         result.status.success(),
@@ -204,5 +208,134 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
     assert_eq!(fs::read(game.join("ShadowRecomp"))?, b"\x7fELF");
     assert!(!game.join("Launcher.exe").exists());
     assert!(game.join("mods/Remastered Flashbacks/image.txd").is_file());
+    Ok(())
+}
+
+fn dummy_steam(root: &Path) -> anyhow::Result<()> {
+    use std::fs;
+    fs::create_dir_all(root.join("userdata/21"))?;
+    fs::create_dir_all(root.join("config"))?;
+    fs::write(root.join("config/config.vdf"), r#""InstallConfigStore" {}"#)?;
+    let bin = root.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "fixture")?;
+    Ok(())
+}
+
+#[test]
+fn shadow_refuses_ambiguous_accounts_before_creating_a_prefix() -> anyhow::Result<()> {
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let game = home.join("Games/ShadowRecomp");
+    let steam = home.join(".local/share/Steam");
+    dummy_steam(&steam)?;
+    fs::create_dir_all(steam.join("userdata/22"))?;
+    fs::create_dir_all(&game)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let run = || {
+        cli(home)
+            .args([
+                "setup", "--game", "shadow", "--mods", "none", "--width", "1280", "--height", "800",
+            ])
+            .env(
+                "ADVENTURE_MODS_URL_DOTNET_RUNTIME_8",
+                "http://127.0.0.1:1/missing",
+            )
+            .output()
+    };
+    let result = run()?;
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && error.contains("active Steam account"),
+        "{error}"
+    );
+    assert!(!game.join(".adventure-mods").exists());
+    assert!(!steam.join("steamapps/compatdata").exists());
+    assert!(!steam.join("userdata/21/config").exists());
+    Ok(())
+}
+
+#[test]
+fn shadow_skips_stale_clients_and_asks_before_choosing_between_accounts() -> anyhow::Result<()> {
+    use std::fs;
+    let home = tempfile::tempdir()?;
+    let game = home.path().join("Games/ShadowRecomp");
+    fs::create_dir_all(&game)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let first = home.path().join(".steam/steam");
+    let second = home.path().join(".local/share/Steam");
+    dummy_steam(&first)?;
+    dummy_steam(&second)?;
+    let run = || -> anyhow::Result<String> {
+        let out = cli(home.path()).arg("detect").output()?;
+        anyhow::ensure!(out.status.success(), "detection failed");
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let both = run()?;
+    assert!(both.contains("Choose Steam Folder"), "{both}");
+    fs::remove_file(first.join("steamapps/common/Proton 10.0/files/bin/wine64"))?;
+    let valid = run()?;
+    assert!(valid.contains("Keep Steam closed"), "{valid}");
+    fs::write(
+        first.join("steamapps/common/Proton 10.0/files/bin/wine64"),
+        "stub",
+    )?;
+    fs::create_dir_all(first.join("userdata/22"))?;
+    let ambiguous = run()?;
+    assert!(ambiguous.contains("Keep Steam closed"), "{ambiguous}");
+    for client in [first, second] {
+        assert!(!client.join("steamapps/compatdata").exists());
+        assert!(!client.join("userdata/21/config").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn shadow_unrecorded_executables_are_never_registered_on_a_failed_download() -> anyhow::Result<()> {
+    use std::fs;
+    let home = tempfile::tempdir()?;
+    let steam = home.path().join(".local/share/Steam");
+    let game = home.path().join("Games/ShadowRecomp");
+    let manager = game.join(".adventure-mods/manager/SAModManager.exe");
+    dummy_steam(&steam)?;
+    fs::create_dir_all(manager.parent().expect("folder"))?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    fs::write(&manager, b"other file")?;
+    let fixture = support::steam_fixture::create_sa2_fixture();
+    let server = support::http_server::TestServer::start(std::collections::HashMap::from([(
+        "/runtime",
+        support::http_server::Response::Ok {
+            content_type: "application/octet-stream",
+            body: "dotnet",
+        },
+    )]));
+    let mut cmd = cli(home.path());
+    cmd.args([
+        "setup", "--game", "shadow", "--mods", "none", "--width", "1280", "--height", "800",
+    ])
+    .env("ADVENTURE_MODS_7ZZ", &fixture.fake_7zz)
+    .env("ADVENTURE_MODS_URL_SA_MOD_MANAGER", server.url("/missing"));
+    for major in ["8", "10"] {
+        for key in ["RUNTIME", "DESKTOP"] {
+            cmd.env(
+                format!("ADVENTURE_MODS_URL_DOTNET_{key}_{major}"),
+                server.url("/runtime"),
+            );
+        }
+    }
+    let out = cmd.output()?;
+    assert!(
+        !out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("missing"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read(&manager)?, b"other file");
+    assert!(!steam.join("userdata/21/config/shortcuts.vdf").exists());
     Ok(())
 }

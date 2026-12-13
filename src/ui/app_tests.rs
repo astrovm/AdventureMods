@@ -1261,3 +1261,58 @@ fn shadow_flatpak_picker_opens_the_hidden_data_folder() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn shadow_setup_can_request_steam_access_from_a_confined_app() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let game = fixture.library.join("My Shadow");
+    let steam = fixture.library.join("Steam");
+    std::fs::create_dir_all(steam.join("config"))?;
+    std::fs::create_dir_all(steam.join("userdata/42"))?;
+    std::fs::create_dir_all(steam.join("steamapps"))?;
+    std::fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    std::fs::create_dir_all(&game)?;
+    std::fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let mut view = fixture.harness();
+    run_until(&mut view, "scan", scanned);
+    press(&mut view, "Shadow Recompiled");
+    *fixture.folder.borrow_mut() = Some(game.clone());
+    press(&mut view, "Choose Folder");
+    run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
+    press(&mut view, "Choose Steam Folder");
+    assert!(
+        view.state()
+            .status
+            .as_ref()
+            .is_some_and(|(msg, err)| *err && msg.contains("Steam"))
+    );
+    *fixture.folder.borrow_mut() = Some(steam.clone());
+    press(&mut view, "Choose Steam Folder");
+    run_until(&mut view, "grant", |app| app.granting.is_none());
+    assert_eq!(
+        fixture.settings().string("shadow-steam-folder"),
+        steam.to_str()
+    );
+    assert!(view.state().setup.is_some());
+    Ok(())
+}
+
+#[test]
+fn shadow_grant_finishes_even_when_the_setup_view_has_closed() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let steam = fixture.library.join("Steam");
+    std::fs::create_dir_all(steam.join("config"))?;
+    std::fs::create_dir_all(steam.join("userdata/42"))?;
+    std::fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let mut app = AdventureModsApp::new(fixture.services(), None);
+    app.folder_chosen(&FolderRequest::ShadowSteam, Some(steam.clone()));
+    assert_eq!(app.extra_library_paths, [steam]);
+    assert!(app.setup.is_none());
+    Ok(())
+}

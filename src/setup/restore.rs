@@ -382,4 +382,34 @@ mod tests {
         assert_eq!(file_err.to_string(), expected);
         assert_eq!(dir_err.to_string(), expected);
     }
+
+    #[test]
+    fn shadow_restores_only_the_managed_profile_and_only_once() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let game = tmp.path();
+        let kind = GameKind::Shadow;
+        assert!(data_dll_paths(game, kind).is_none());
+        let user_files = [
+            "mods/.modloader/codes.txt",
+            "SAModManager.exe",
+            "Launcher.exe.bak",
+            "sonic.exe",
+        ];
+        for name in user_files {
+            write(&game.join(name), "unchanged");
+        }
+        assert!(!is_modded(game, kind));
+        assert!(restore_original_game(game, kind)?.changes.is_empty());
+        crate::setup::shadow_profile::apply(game, &["High-Res"], &["High-Res"])?;
+        assert!(is_modded(game, kind));
+        let result = restore_original_game(game, kind)?;
+        assert_eq!(result.changes.len(), 1);
+        assert!(!result.needs_steam_verify);
+        assert!(!is_modded(game, kind));
+        assert!(restore_original_game(game, kind)?.changes.is_empty());
+        for name in user_files {
+            assert_eq!(std::fs::read_to_string(game.join(name))?, "unchanged");
+        }
+        Ok(())
+    }
 }

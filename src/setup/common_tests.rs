@@ -2743,3 +2743,137 @@ fn shadow_uses_no_launcher_swaps_or_loader_dlls() -> anyhow::Result<()> {
     assert_eq!(steam_config_message(&invalid), shadow::folder_hint());
     Ok(())
 }
+
+#[test]
+fn sa2_backup_without_loader_cannot_count_as_an_installed_manager() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dll = tmp.path().join("resource/gd_PC/DLL/Win32");
+    std::fs::create_dir_all(&dll)?;
+    std::fs::write(dll.join("Data_DLL_orig.dll"), "original")?;
+    std::fs::write(tmp.path().join("Launcher.exe.bak"), "launcher")?;
+    assert!(!is_mod_manager_fully_installed(tmp.path(), GameKind::SA2));
+    let loader = tmp.path().join("mods/.modloader");
+    std::fs::create_dir_all(&loader)?;
+    std::fs::write(loader.join("SA2ModLoader.dll"), "loader")?;
+    assert!(is_mod_manager_fully_installed(tmp.path(), GameKind::SA2));
+    Ok(())
+}
+
+#[test]
+fn shadow_only_updates_mod_directories_it_installed() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path();
+    let dest = game.join("mods/reloaded");
+    let entry = &shadow_catalog::RECOMMENDED_MODS[0];
+    std::fs::create_dir_all(&dest)?;
+    std::fs::write(dest.join("personal.txt"), "keep")?;
+    let _lock = crate::test_env::lock();
+    let key = "ADVENTURE_MODS_GAMEBANANA_API_BASE";
+    let old = std::env::var_os(key);
+    crate::test_env::set_var(key, Some("http://127.0.0.1:1/no"));
+    let incomplete = mod_archive_need(game, entry);
+    let ini = "Name=Custom\nVersion=1.321\nGitHubRepo=me/mod\n";
+    std::fs::write(dest.join("mod.ini"), ini)?;
+    let complete = install_mod_with_progress(game, entry, None);
+    crate::test_env::set_var(key, old);
+    let error = incomplete.err().expect("directory conflict");
+    assert!(
+        error.to_string().contains("personal") || error.to_string().contains("reloaded"),
+        "{error}"
+    );
+    complete?;
+    assert_eq!(std::fs::read_to_string(dest.join("personal.txt"))?, "keep");
+    assert_eq!(std::fs::read_to_string(dest.join("mod.ini"))?, ini);
+    assert!(!dest.join(MOD_SOURCE_FILE).exists());
+    Ok(())
+}
+
+#[test]
+fn shadow_rejects_linked_mod_versions_and_source_records() -> Result<()> {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir()?;
+    let dest = tmp.path().join("mods/reloaded");
+    fs::create_dir_all(&dest)?;
+    let original = tmp.path().join("ShadowRecomp");
+    fs::write(&original, b"original")?;
+    fs::write(dest.join("mod.ini"), b"Name=Test\nGitHubRepo=me/mod\n")?;
+    symlink(&original, dest.join("mod.version"))?;
+    assert!(normalize_mod_version(&dest).is_err());
+    assert_eq!(fs::read(&original)?, b"original");
+    symlink(&original, dest.join(MOD_SOURCE_FILE))?;
+    assert!(ModSourceRecord::default().write(&dest).is_err());
+    assert_eq!(fs::read(&original)?, b"original");
+    // Hard links must not allow the metadata write to truncate the original either.
+    fs::remove_file(dest.join("mod.version"))?;
+    fs::hard_link(&original, dest.join("mod.version"))?;
+    normalize_mod_version(&dest)?;
+    assert_eq!(fs::read(&original)?, b"original");
+    assert_ne!(fs::read(dest.join("mod.version"))?, b"original");
+    Ok(())
+}
+
+#[test]
+fn shadow_rechecks_the_destination_when_a_prefetch_finishes() -> Result<()> {
+    use crate::external::test_http::{Reply, serve};
+    use crate::test_env::set_var;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _guard = crate::test_env::lock();
+    let (base, _) = serve(|_| Reply::ok("Name=Download"));
+    let url: &'static str = Box::leak(format!("{base}/reloaded.7z").into_boxed_str());
+    let mut entry = update_test_mod(url);
+    entry.slug = "shadow-reloaded";
+    entry.dir_name = Some("reloaded");
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path().join("game");
+    let mods = game.join("mods");
+    let dest = mods.join("reloaded");
+    let mine = tmp.path().join("mine");
+    fs::create_dir_all(&mine)?;
+    fs::write(mine.join("mod.ini"), "Name=Mine")?;
+    fs::create_dir_all(&game)?;
+    let archive_tool = "ADVENTURE_MODS_7ZZ";
+    let cache = "ADVENTURE_MODS_CACHE_DIR";
+    let old_tool = std::env::var_os(archive_tool);
+    let old_cache = std::env::var_os(cache);
+    set_var(archive_tool, Some(install_echo_7zz(tmp.path())));
+    set_var(cache, Some(tmp.path().join("cache")));
+    prefetch_mod_archive(&game, &entry, None)?;
+    fs::create_dir_all(&mods)?;
+    symlink(&mine, &dest)?;
+    let linked = install_mod(&game, &entry, None);
+    fs::remove_file(&dest)?;
+    fs::remove_dir(&mods)?;
+    symlink(&mine, &mods)?;
+    let linked_parent = prefetch_mod_archive(&game, &entry, None);
+    fs::remove_file(&mods)?;
+    prefetch_mod_archive(&game, &entry, None)?;
+    fs::create_dir(&mods)?;
+    fs::rename(&mine, &dest)?;
+    install_mod(&game, &entry, None)?;
+    assert_eq!(fs::read(dest.join("mod.ini"))?, b"Name=Mine");
+    assert!(!dest.join(MOD_SOURCE_FILE).exists());
+    fs::rename(&dest, &mine)?;
+    install_mod(&game, &entry, None)?;
+    assert_eq!(fs::read(dest.join("mod.ini"))?, b"Name=Download");
+    assert_eq!(ModSourceRecord::read(&dest).expect("mod source").url, url);
+    set_var(archive_tool, old_tool);
+    set_var(cache, old_cache);
+    assert!(linked.is_err());
+    assert!(linked_parent.is_err());
+    Ok(())
+}
+
+#[test]
+fn shadow_manager_cannot_install_with_no_game_or_into_an_invalid_destination() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let error = install_mod_manager(home.path(), GameKind::Shadow, None).expect_err("missing");
+    assert_eq!(error.to_string(), shadow::folder_hint());
+    assert!(writable_permissions(home.path()).is_err());
+    assert!(writable_permissions(&home.path().join("missing")).is_ok());
+    std::fs::write(home.path().join("file"), b"regular file")?;
+    assert!(writable_permissions(&home.path().join("file/child")).is_err());
+    Ok(())
+}

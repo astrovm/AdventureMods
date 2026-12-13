@@ -4,7 +4,7 @@ use std::fs::{File, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 
 use super::game::{Game, GameKind};
 use super::{library, shortcut};
@@ -51,7 +51,7 @@ pub(crate) fn detect(home: Option<&Path>, granted: &[PathBuf]) -> Vec<Game> {
         .filter(|path| is_install(path) && seen.insert(host_path(path)))
         .map(|path| Game {
             kind: GameKind::Shadow,
-            path,
+            path: library::try_canonicalize(&path),
         })
         .collect()
 }
@@ -75,46 +75,101 @@ fn steam_running(root: &Path) -> bool {
     })
 }
 
-fn steam_root(roots: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf> {
-    let mut clients = roots
-        .into_iter()
-        .filter(|root| root.join("config/config.vdf").is_file() && root.join("userdata").is_dir());
-    let root = clients.next().context(tr!(
-        "Sign in to Steam, install Proton 10.0 from Tools, then exit Steam."
-    ))?;
-    ensure!(
-        !steam_running(&root),
-        "{}",
-        tr!(
-            "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
-        )
-    );
-    ensure!(
-        proton::has_proton_10(&root),
-        "{}",
-        tr!("Install Proton 10.0 from Tools in your Steam library, then exit Steam.")
-    );
-    Ok(root)
+pub(crate) const STEAM_FOLDER: &str = "shadow-steam-folder";
+
+#[derive(Debug)]
+pub(crate) struct Client {
+    pub root: PathBuf,
+    pub registered: bool,
 }
 
-pub(crate) fn check_setup(game: &Path) -> Result<PathBuf> {
+pub(crate) fn is_client(root: &Path) -> bool {
+    root.join("config/config.vdf").is_file() && root.join("userdata").is_dir()
+}
+
+fn steam_root(roots: impl IntoIterator<Item = PathBuf>, manager: &Path) -> Result<Client> {
+    let mut seen = HashSet::new();
+    let mut selected = None;
+    let mut error = anyhow!(tr!(
+        "Sign in to Steam, install Proton 10.0 from Tools, then exit Steam."
+    ));
+    for root in roots {
+        if !is_client(&root) || !seen.insert(host_path(&root)) {
+            continue;
+        }
+        if !proton::has_proton_10(&root) {
+            error = anyhow!(tr!(
+                "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
+            ));
+            continue;
+        }
+        ensure!(
+            !steam_running(&root),
+            "{}",
+            tr!(
+                "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
+            )
+        );
+        let registered = match shortcut::validate(&root, manager) {
+            Ok(registered) => registered,
+            Err(err) => {
+                error = err.context(tr!(
+                    "Check the Steam account and manager shortcut, then try again."
+                ));
+                continue;
+            }
+        };
+        ensure!(
+            selected.is_none(),
+            "{}",
+            tr!(
+                "Multiple Steam installations found. Use Choose Steam Folder or --steam-library to select one."
+            )
+        );
+        selected = Some(Client { root, registered });
+    }
+    selected.ok_or(error)
+}
+
+/// A folder explicitly selected for Shadow takes precedence over auto-detection.
+/// Portal grants for Steam may be the only usable path in a confined app.
+fn clients(explicit: &[PathBuf]) -> Vec<PathBuf> {
+    if !explicit.is_empty() {
+        return explicit.to_vec();
+    }
+    let settings = config::app_settings();
+    if let Some(path) = settings.as_ref().and_then(|s| s.string(STEAM_FOLDER)) {
+        return vec![path.into()];
+    }
+    let mut roots = config::load_extra_library_paths(settings.as_ref());
+    roots.retain(|path| path.join("steamapps").is_dir());
+    roots.extend(library::steam_roots());
+    roots
+}
+
+pub(crate) fn check_setup(game: &Path, explicit: &[PathBuf]) -> Result<Client> {
     ensure!(is_install(game), "{}", folder_hint());
-    for dir in [
-        ".adventure-mods",
-        MANAGER_DIR,
-        ".adventure-mods/manager/SAManager",
+    let manager = manager_dir(game);
+    for path in [
+        game.join("mods"),
+        game.join(".adventure-mods"),
+        manager.clone(),
+        manager.join("SAManager"),
+        manager.join("SAManager/Manager.json"),
+        manager.join("SAModManager.exe"),
+        manager.join(crate::setup::common::MANAGER_SOURCE_FILE),
     ] {
         ensure!(
-            !game.join(dir).is_symlink(),
+            !path.is_symlink(),
             "{}",
             trf!(
                 "Cannot install the manager through a symbolic link at {path}.",
-                path = game.join(dir).display()
+                path = path.display()
             )
         );
     }
-    let grants = config::load_extra_library_paths(config::app_settings().as_ref());
-    steam_root(grants.into_iter().chain(library::steam_roots()))
+    crate::setup::shadow_profile::validate(game)?;
+    steam_root(clients(explicit), &manager_exe(game))
 }
 
 pub fn folder_hint() -> &'static str {
@@ -123,25 +178,30 @@ pub fn folder_hint() -> &'static str {
 
 pub fn setup_message() -> &'static str {
     tr!(
-        "Keep Steam closed during setup. Adventure Mods will add Shadow Recompiled - SA Mod Manager to Steam with Proton 10.0. The game stays native."
+        "Keep Steam closed during setup. Adventure Mods will add SA Mod Manager to Steam with Proton 10.0. The game stays native."
     )
 }
 
 pub fn finish_message() -> &'static str {
-    tr!(
-        "Open Shadow Recompiled - SA Mod Manager in Steam to change mods, or start Shadow Recompiled directly."
-    )
+    tr!("Open SA Mod Manager in Steam to change mods, or start Shadow Recompiled directly.")
 }
 
-pub(crate) fn compat_data(game: &Path) -> Result<PathBuf> {
-    let root = check_setup(game)?;
+pub(crate) fn compat_data(game: &Path, explicit: &[PathBuf]) -> Result<PathBuf> {
+    let root = check_setup(game, explicit)?.root;
     let id = shortcut::app_id(&manager_exe(game))?;
     Ok(root.join("steamapps/compatdata").join(id.to_string()))
 }
 
-pub(crate) fn register(game: &Path) -> Result<()> {
+pub(crate) fn register(game: &Path, client: Client) -> Result<()> {
     // Recheck after downloads. Steam may have started while setup was running.
-    shortcut::register(&check_setup(game)?, &manager_exe(game))
+    ensure!(
+        !steam_running(&client.root),
+        "{}",
+        tr!(
+            "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
+        )
+    );
+    shortcut::register(&client.root, &manager_exe(game))
 }
 
 pub(crate) fn launch_id(game: &Path) -> Result<u64> {

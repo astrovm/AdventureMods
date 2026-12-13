@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 
 use super::config;
 use crate::steam::library;
@@ -120,7 +119,7 @@ fn parse_backup(dir: &Path, bytes: &[u8]) -> Result<Backup> {
     for (filename, saved) in &backup.profiles {
         profile_path(dir, filename)?;
         for name in &saved.catalog {
-            validate_name(name)?;
+            validate_catalog_entry(name)?;
         }
     }
     Ok(backup)
@@ -155,6 +154,16 @@ fn read_index(dir: &Path) -> Result<(IndexCase, Option<Vec<u8>>)> {
     Ok((case, lower.or(upper)))
 }
 
+fn validate_catalog_entry(name: &str) -> Result<()> {
+    ensure!(
+        super::shadow_catalog::RECOMMENDED_MODS
+            .iter()
+            .any(|m| m.dir_name == Some(name)),
+        "Unknown mod in Shadow catalog: {name}"
+    );
+    Ok(())
+}
+
 fn validate_name(name: &str) -> Result<()> {
     ensure!(
         !matches!(name, "" | "." | "..")
@@ -180,7 +189,7 @@ fn profile_path(dir: &Path, filename: &str) -> Result<PathBuf> {
 
 // Anchor each step to an open directory. A replaced parent or a symlink under
 // the game must never redirect profile writes to a different folder.
-fn directory(file: &File) -> PathBuf {
+pub(super) fn directory(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
@@ -188,7 +197,7 @@ fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     (left.dev(), left.ino()) == (right.dev(), right.ino())
 }
 
-fn open_dir(path: &Path) -> Result<File> {
+pub(super) fn open_dir(path: &Path) -> Result<File> {
     let expected = path.symlink_metadata()?;
     ensure!(
         expected.is_dir(),
@@ -243,11 +252,11 @@ impl Edit {
             "Shadow profile changed during setup"
         );
         if let Some(bytes) = &self.after {
-            let dir = self.path.parent().context("Missing profile directory")?;
-            let mut tmp = NamedTempFile::new_in(dir)?;
+            let mut tmp = super::common::replacement_file(&self.path)?;
             tmp.write_all(bytes)?;
             tmp.persist(&self.path)?;
         } else {
+            super::common::writable_permissions(&self.path)?;
             fs::remove_file(&self.path)?;
         }
         Ok(())
@@ -316,7 +325,7 @@ impl Edits {
 /// Update the selected profile. The first setup for each profile records its original activation.
 pub fn apply(game: &Path, selected: &[&str], catalog: &[&str]) -> Result<()> {
     for name in catalog {
-        validate_name(name)?;
+        validate_catalog_entry(name)?;
     }
     let mut unique = BTreeSet::new();
     for name in selected {
@@ -326,8 +335,21 @@ pub fn apply(game: &Path, selected: &[&str], catalog: &[&str]) -> Result<()> {
         );
     }
     let handle = profiles(game, true)?.context("Missing profile directory")?;
+    update(game, &handle, Some((selected, catalog)))
+}
+
+/// Read the active profile and recovery record before downloading anything
+/// or changing Steam. Check them again under the same lock at install time.
+pub(crate) fn validate(game: &Path) -> Result<()> {
+    if let Some(handle) = profiles(game, false)? {
+        update(game, &handle, None)?;
+    }
+    Ok(())
+}
+
+fn update(game: &Path, handle: &File, changes: Option<(&[&str], &[&str])>) -> Result<()> {
     handle.try_lock()?;
-    let dir = directory(&handle);
+    let dir = directory(handle);
     let (case, data) = read_index(&dir)?;
     let index: Index = serde_json::from_slice(data.as_deref().unwrap_or(DEFAULT_INDEX))
         .context("Invalid Shadow profile index")?;
@@ -353,6 +375,11 @@ pub fn apply(game: &Path, selected: &[&str], catalog: &[&str]) -> Result<()> {
             profiles: BTreeMap::new(),
             index: case,
         },
+    };
+    let Some((selected, catalog)) = changes else {
+        super::common::writable_permissions(&path)?;
+        super::common::writable_permissions(&backup_path)?;
+        return Ok(());
     };
     let original = backup
         .profiles

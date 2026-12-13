@@ -1884,3 +1884,28 @@ fn a_shadow_manager_path_that_steam_cannot_quote_never_opens_another_game() {
     assert!(setup.error.expect("path error").contains("quote"));
     assert!(setup.events.is_empty());
 }
+
+#[test]
+fn shadow_ready_screen_names_the_manager_and_continues_to_mods() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    view.get_by_label("SA Mod Manager");
+    view.get_by_label("Proton ready: true");
+    assert!(view.query_by_label("Check Again").is_none());
+    press(&mut view, "Continue");
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+}
+
+#[test]
+fn controller_start_does_not_install_behind_an_open_preset_picker() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    press(&mut view, "Continue");
+    press(&mut view, "Preset");
+    assert!(view.state().flow.has_dialog());
+    act(&mut view, |flow| flow.handle_pad(PadButton::Start));
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    assert!(!view.state().flow.busy());
+    press(&mut view, "Original Enhanced");
+    assert_eq!(view.state().flow.matching_preset(), Some(1));
+}

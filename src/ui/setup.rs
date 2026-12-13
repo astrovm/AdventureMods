@@ -98,6 +98,7 @@ pub enum SetupEvent {
     /// Leave setup for the game list.
     Exit,
     OpenUri(String),
+    ChooseSteamFolder,
     SaveLanguages(GameKind, LanguageSelection),
     SaveMods(GameKind, ModChoice),
 }
@@ -215,6 +216,7 @@ struct RunningTask {
 enum Secondary {
     PlayInSteam,
     OpenManager,
+    ChooseSteamFolder,
     Cancel,
     Cancelling,
 }
@@ -224,6 +226,7 @@ impl Secondary {
         match self {
             Self::PlayInSteam => tr!("Play in Steam"),
             Self::OpenManager => tr!("Open Manager"),
+            Self::ChooseSteamFolder => tr!("Choose Steam Folder"),
             Self::Cancel => tr!("Cancel"),
             Self::Cancelling => tr!("Cancelling…"),
         }
@@ -610,7 +613,7 @@ impl SetupFlow {
         }
         match result {
             Ok(()) => self.advance_step(),
-            Err(err) => self.show_error(&format!("{err}")),
+            Err(err) => self.show_error(&format!("{err:#}")),
         }
     }
 
@@ -659,6 +662,11 @@ impl SetupFlow {
                 !complete
             })
             .unwrap_or(last.max(start))
+    }
+
+    pub(super) fn recheck_steam(&mut self) {
+        self.steam_status = None;
+        self.focus_primary = true;
     }
 
     fn steam_status(&mut self) -> &SteamConfigStatus {
@@ -791,6 +799,8 @@ impl SetupFlow {
             } else {
                 Secondary::PlayInSteam
             })
+        } else if step.id == StepId::SteamConfig && self.game.kind == GameKind::Shadow {
+            Some(Secondary::ChooseSteamFolder)
         } else if step.id == StepId::DownloadMods && self.busy() {
             Some(if self.cancelling {
                 Secondary::Cancelling
@@ -817,6 +827,7 @@ impl SetupFlow {
     fn on_secondary(&mut self) {
         match self.secondary() {
             Some(Secondary::PlayInSteam | Secondary::OpenManager) => self.play_in_steam(),
+            Some(Secondary::ChooseSteamFolder) => self.events.push(SetupEvent::ChooseSteamFolder),
             Some(Secondary::Cancel) => self.cancel_download(),
             Some(Secondary::Cancelling) | None => {}
         }
@@ -903,6 +914,9 @@ impl SetupFlow {
     }
 
     pub fn handle_pad(&mut self, button: PadButton) {
+        if self.has_dialog() {
+            return;
+        }
         match button {
             PadButton::Start => {
                 if self.next_label().is_some() {

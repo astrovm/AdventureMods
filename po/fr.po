@@ -933,12 +933,20 @@ msgid "Sign in to Steam, install Proton 10.0 from Tools, then exit Steam."
 msgstr "Connectez-vous à Steam, installez Proton 10.0 depuis la catégorie Outils, puis quittez Steam."
 
 #: src/steam/shadow.rs
+msgid "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
+msgstr "Installez Proton 10.0 depuis la catégorie Outils de votre bibliothèque Steam, puis quittez Steam."
+
+#: src/steam/shadow.rs
 msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
 msgstr "Quittez Steam pour permettre à Adventure Mods d’ajouter le raccourci du gestionnaire. Sur Steam Deck, utilisez le mode Bureau."
 
 #: src/steam/shadow.rs
-msgid "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
-msgstr "Installez Proton 10.0 depuis la catégorie Outils de votre bibliothèque Steam, puis quittez Steam."
+msgid "Check the Steam account and manager shortcut, then try again."
+msgstr "Vérifiez le compte Steam et le raccourci du gestionnaire, puis réessayez."
+
+#: src/steam/shadow.rs
+msgid "Multiple Steam installations found. Use Choose Steam Folder or --steam-library to select one."
+msgstr "Plusieurs installations de Steam ont été trouvées. Sélectionnez-en une avec « Choisir le dossier Steam » ou --steam-library."
 
 #: src/steam/shadow.rs
 #, rust-format
@@ -950,17 +958,21 @@ msgid "Choose the folder that contains ShadowRecomp or the Flatpak data folder."
 msgstr "Choisissez le dossier contenant ShadowRecomp ou le dossier de données Flatpak."
 
 #: src/steam/shadow.rs
-msgid "Keep Steam closed during setup. Adventure Mods will add Shadow Recompiled - SA Mod Manager to Steam with Proton 10.0. The game stays native."
-msgstr "Laissez Steam fermé pendant la configuration. Adventure Mods ajoutera Shadow Recompiled - SA Mod Manager à Steam avec Proton 10.0. Le jeu continuera de fonctionner en mode natif."
+msgid "Keep Steam closed during setup. Adventure Mods will add SA Mod Manager to Steam with Proton 10.0. The game stays native."
+msgstr "Laissez Steam fermé pendant la configuration. Adventure Mods ajoutera SA Mod Manager à Steam avec Proton 10.0. Le jeu continuera de fonctionner en mode natif."
 
 #: src/steam/shadow.rs
-msgid "Open Shadow Recompiled - SA Mod Manager in Steam to change mods, or start Shadow Recompiled directly."
-msgstr "Ouvrez Shadow Recompiled - SA Mod Manager dans Steam pour modifier les mods ou lancez Shadow Recompiled directement."
+msgid "Open SA Mod Manager in Steam to change mods, or start Shadow Recompiled directly."
+msgstr "Ouvrez SA Mod Manager dans Steam pour modifier les mods ou lancez Shadow Recompiled directement."
 
 #: src/ui/app.rs
 #, rust-format
 msgid "Failed to detect Steam libraries: {error}"
 msgstr "Impossible de détecter les bibliothèques Steam : {error}"
+
+#: src/ui/app.rs
+msgid "Choose the Steam folder that contains config and userdata."
+msgstr "Choisissez le dossier Steam contenant les dossiers config et userdata."
 
 #: src/ui/app.rs
 #, rust-format
@@ -1165,6 +1177,10 @@ msgstr "Jouer dans Steam"
 #: src/ui/setup.rs
 msgid "Open Manager"
 msgstr "Ouvrir le gestionnaire"
+
+#: src/ui/setup.rs
+msgid "Choose Steam Folder"
+msgstr "Choisir le dossier Steam"
 
 #: src/ui/setup.rs
 msgid "Cancelling…"

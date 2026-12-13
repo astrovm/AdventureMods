@@ -343,7 +343,7 @@ fn ensure_not_cancelled(cancelled: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn reject_duplicate_install_targets(selected_mods: &[&ModEntry]) -> Result<()> {
+pub(crate) fn reject_duplicate_install_targets(selected_mods: &[&ModEntry]) -> Result<()> {
     let mut seen = HashSet::new();
 
     for mod_entry in selected_mods {

@@ -389,8 +389,9 @@ pub fn write_manager_json(game_path: &Path, game_kind: GameKind) -> Result<()> {
         // The portable manager can be customized after the first run. Keep
         // its other games, theme and update preferences when the folder moves.
         let mut previous: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        let games = previous["GameEntries"]
-            .as_array_mut()
+        let games = previous
+            .get_mut("GameEntries")
+            .and_then(serde_json::Value::as_array_mut)
             .context("Invalid GameEntries in Manager.json")?;
         let entry = &json["GameEntries"][0];
         if let Some(index) = games.iter().position(|game| game["Type"] == entry["Type"]) {
@@ -403,7 +404,7 @@ pub fn write_manager_json(game_path: &Path, game_kind: GameKind) -> Result<()> {
         }
         json = previous;
     }
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut temp = super::common::replacement_file(&path)?;
     serde_json::to_writer_pretty(&mut temp, &json)?;
     temp.persist(path).context("Failed to write Manager.json")?;
     Ok(())
@@ -797,5 +798,68 @@ mod tests {
             load_language_selection(Some(&settings), GameKind::SA2),
             LanguageSelection::defaults_for(GameKind::SA2)
         );
+    }
+
+    #[test]
+    fn shadow_manager_tracks_the_selected_game_and_keeps_custom_options() -> Result<()> {
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let manager = crate::steam::shadow::manager_dir(path).join("SAManager/Manager.json");
+        let kind = GameKind::Shadow;
+        assert!(SubtitleLanguage::supported_for(kind).is_empty());
+        assert_eq!(subtitle_settings_key(kind), "shadow-subtitle-language");
+        assert_eq!(voice_settings_key(kind), "shadow-voice-language");
+        assert_eq!(mods_settings_key(kind), "shadow-mods");
+        write_manager_json(path, kind)?;
+        assert!(!path.join("SAManager").exists());
+        let read = || -> Result<Value> { Ok(serde_json::from_slice(&std::fs::read(&manager)?)?) };
+        let fresh = read()?;
+        let shadow = &fresh["GameEntries"][0];
+        assert_eq!(shadow["Type"], 3);
+        assert_eq!(shadow["Name"], "Shadow Recompiled");
+        assert_eq!(shadow["Executable"], "ShadowRecomp.exe");
+        assert_eq!(
+            shadow["Directory"],
+            linux_to_wine_path(path).trim_end_matches('\\')
+        );
+        assert_eq!(fresh["UseSoftwareRendering"], true);
+        let other = json!({"Type": 2, "Directory":"original", "Executable":"sonic2app.exe"});
+        for (games, index) in [
+            (json!([other]), 0),
+            (
+                json!([other,{"Type":3,"Directory":"old","Executable":"old","Custom":42}]),
+                1,
+            ),
+        ] {
+            let doc = json!({"Theme":5,"GameEntries":games,"CurrentSetGame":99,"UpdateSettings":{"EnableManagerBootCheck":false}});
+            std::fs::write(&manager, doc.to_string())?;
+            write_manager_json(path, kind)?;
+            let changed = read()?;
+            assert_eq!(changed["Theme"], 5);
+            assert_eq!(changed["UpdateSettings"], doc["UpdateSettings"]);
+            assert_eq!(changed["CurrentSetGame"], index);
+            assert_eq!(changed["GameEntries"].as_array().expect("games").len(), 2);
+            assert_eq!(changed["GameEntries"][1 - index], other);
+            assert_eq!(
+                changed["GameEntries"][index]["Directory"],
+                shadow["Directory"]
+            );
+            assert_eq!(
+                changed["GameEntries"][index]["Executable"],
+                shadow["Executable"]
+            );
+            if index == 1 {
+                assert_eq!(changed["GameEntries"][index]["Custom"], 42);
+            }
+            write_manager_json(path, kind)?;
+            assert_eq!(changed, read()?);
+        }
+        for bad in ["{", "[]", "false", "null", r#"{"GameEntries":1}"#] {
+            std::fs::write(&manager, bad)?;
+            assert!(write_manager_json(path, kind).is_err());
+            assert_eq!(std::fs::read_to_string(&manager)?, bad);
+        }
+        Ok(())
     }
 }

@@ -709,3 +709,44 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn login_records_must_agree_with_the_only_userdata_directory() -> Result<()> {
+    let steam = steam()?;
+    let dir = steam.path();
+    fs::write(
+        dir.join(LOGIN),
+        format!("\"users\" {{ {} }}", login(7, "0")),
+    )?;
+    assert!(setup(dir).is_err());
+    assert!(!dir.join(SHORTCUTS).exists());
+    assert_eq!(fs::read_to_string(dir.join(CONFIG))?, BASE);
+    Ok(())
+}
+
+#[test]
+fn separate_native_and_flatpak_shortcuts_can_coexist() -> Result<()> {
+    let steam = steam()?;
+    let root = steam.path();
+    let flat = Path::new(
+        "/home/user/.var/app/io.github.foxworkshop.shadowrecomp/data/.adventure-mods/manager/SAModManager.exe",
+    );
+    setup(root)?;
+    register(root, flat)?;
+    let both = fs::read(root.join(SHORTCUTS))?;
+    assert_eq!(
+        both.windows(8)
+            .filter(|word| *word == b"\x01AppName")
+            .count(),
+        2
+    );
+    assert!(
+        String::from_utf8_lossy(&both).contains("Shadow Recompiled (Flatpak) - SA Mod Manager")
+    );
+    for file in [flat, Path::new(MANAGER)] {
+        assert!(fs::read_to_string(root.join(CONFIG))?.contains(&app_id(file)?.to_string()));
+        register(root, file)?;
+    }
+    assert_eq!(fs::read(root.join(SHORTCUTS))?, both);
+    Ok(())
+}

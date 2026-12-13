@@ -146,6 +146,7 @@ struct Scan {
 #[derive(Clone)]
 enum FolderRequest {
     Steam(PathBuf),
+    ShadowSteam,
     Shadow,
 }
 
@@ -281,11 +282,32 @@ impl AdventureModsApp {
             tracing::info!("Library access dialog cancelled or failed");
             return;
         };
+        if let FolderRequest::ShadowSteam = request {
+            if !shadow::is_client(&folder) {
+                self.show_status(
+                    tr!("Choose the Steam folder that contains config and userdata."),
+                    true,
+                );
+                return;
+            }
+            if let Some(settings) = &mut self.settings {
+                settings.set(
+                    shadow::STEAM_FOLDER,
+                    Value::String(folder.display().to_string()),
+                );
+            }
+            self.library_access_granted(folder);
+            if let Some(setup) = &mut self.setup {
+                setup.recheck_steam();
+            }
+            return;
+        }
         let FolderRequest::Steam(expected) = request else {
             if !shadow::is_install(&folder) {
                 self.show_status(shadow::folder_hint(), true);
                 return;
             }
+            let folder = crate::steam::library::try_canonicalize(&folder);
             self.library_access_granted(folder.clone());
             self.open_setup(Game {
                 kind: GameKind::Shadow,
@@ -403,6 +425,18 @@ impl AdventureModsApp {
         for event in setup.take_events() {
             match event {
                 SetupEvent::Exit => self.close_setup(),
+                SetupEvent::ChooseSteamFolder => {
+                    let initial = crate::steam::library::steam_roots()
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| {
+                            crate::path_display::user_home()
+                                .unwrap_or_default()
+                                .join(".local/share/Steam")
+                        });
+                    let answer = (self.services.pick_folder)(&initial);
+                    self.granting = Some((FolderRequest::ShadowSteam, answer));
+                }
                 SetupEvent::OpenUri(uri) => (self.services.open_uri)(&uri),
                 SetupEvent::SaveLanguages(kind, languages) => {
                     config::save_language_selection(self.settings.as_mut(), kind, languages);

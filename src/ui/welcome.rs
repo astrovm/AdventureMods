@@ -686,6 +686,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shadow_cover_has_a_legible_title_and_shadow_at_different_sizes() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let texture = ctx.load_texture(
+            "art",
+            egui::ColorImage::filled([32, 32], Color32::GRAY),
+            Default::default(),
+        );
+        for (kind, width, height) in [
+            (GameKind::SADX, 300., 140.),
+            (GameKind::Shadow, 200., 100.),
+            (GameKind::Shadow, 400., 200.),
+        ] {
+            let rect = egui::Rect::from_min_size(egui::pos2(35., 50.), Vec2::new(width, height));
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                paint_cover(ui, rect, &texture, kind, Color32::WHITE);
+            });
+            let text: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|clip| {
+                    if let egui::Shape::Text(label) = &clip.shape {
+                        Some(label)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if kind == GameKind::SADX {
+                assert!(text.is_empty());
+            } else {
+                assert_eq!(text.len(), 4);
+                let scale = width / 200.;
+                for (labels, title, y, size) in [
+                    (&text[..2], "SHADOW", 43.5, 20.8),
+                    (&text[2..], "RECOMPILED", 65., 12.4),
+                ] {
+                    let center = rect.min + Vec2::new(138., y) * scale;
+                    for (label, offset, color) in [
+                        (labels[0], 2., Color32::BLACK),
+                        (labels[1], 0., Color32::WHITE),
+                    ] {
+                        assert_eq!(label.galley.text(), title);
+                        assert_eq!(label.fallback_color, color);
+                        let font = &label.galley.job.sections[0].format.font_id;
+                        assert!((font.size - size * scale).abs() < 0.1);
+                        assert_eq!(font.family, theme::heavy());
+                        let actual = label.pos + label.galley.size() * 0.5;
+                        assert!(
+                            actual.distance(center + Vec2::splat(offset)) < 1.0,
+                            "{title} at {actual:?}"
+                        );
+                        assert!(rect.contains_rect(label.visual_bounding_rect()));
+                    }
+                }
+            }
+            frame.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn tiles_and_margins_fit_the_window() {
         assert_eq!(side_margin(200.0), 16.0);
         assert_eq!(side_margin(600.0), 30.0);
@@ -1144,5 +1205,42 @@ mod tests {
         let tall = cover_uv(2.0, 1.0);
         assert_eq!(tall.height(), 1.0);
         assert_eq!(tall.width(), 0.5);
+    }
+
+    #[test]
+    fn detected_shadow_offers_the_other_folder_and_avoids_a_redundant_grant() {
+        let mut view = harness(Some(DetectionResult {
+            games: vec![game(GameKind::Shadow, "/games/ShadowRecomp")],
+            ..Default::default()
+        }));
+        for label in ["Set Up", "Choose Folder", "Choose Flatpak Folder"] {
+            view.get_by_label(label).click();
+            view.run_steps(4);
+        }
+        assert_eq!(
+            view.state().actions,
+            [
+                WelcomeAction::SetUp(game(GameKind::Shadow, "/games/ShadowRecomp")),
+                WelcomeAction::ChooseShadowFolder,
+                WelcomeAction::ChooseShadowFlatpak
+            ]
+        );
+        let flatpak = game(
+            GameKind::Shadow,
+            "/home/test/.var/app/io.github.foxworkshop.shadowrecomp/data",
+        );
+        view.state_mut().screen.set_result(DetectionResult {
+            games: vec![flatpak.clone()],
+            ..Default::default()
+        });
+        view.run_steps(4);
+        assert!(view.query_by_label("Choose Flatpak Folder").is_none());
+        view.get_by_label("Choose Folder");
+        view.get_by_label("Set Up").click();
+        view.run_steps(4);
+        assert_eq!(
+            view.state().actions.last(),
+            Some(&WelcomeAction::SetUp(flatpak))
+        );
     }
 }
