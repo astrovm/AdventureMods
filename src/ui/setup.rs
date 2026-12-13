@@ -825,18 +825,10 @@ impl SetupFlow {
                     tr!("Check Again")
                 }
             }
-            StepKind::Info if self.next_screen_is_work(step.id) => tr!("Install"),
-            StepKind::Info | StepKind::ModSelection => tr!("Continue"),
+            // The languages are the last question: the work comes next.
+            StepKind::Info => tr!("Install"),
+            StepKind::ModSelection => tr!("Continue"),
         })
-    }
-
-    /// Whether the screen after `step_id` starts installing.
-    fn next_screen_is_work(&self, step_id: StepId) -> bool {
-        self.steps
-            .iter()
-            .position(|step| step.id == step_id)
-            .and_then(|index| self.steps.get(index + 1))
-            .is_some_and(|step| step.kind.is_work())
     }
 
     /// Position of the current screen among the screens the user moves
@@ -1198,7 +1190,10 @@ impl SetupFlow {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.set_width(ui.available_width() - 48.0);
+                                    // The rest of the row is for the status
+                                    // icon and the gap before it.
+                                    let icon_space = STATUS_ICON_SIZE + ui.spacing().item_spacing.x;
+                                    ui.set_width(ui.available_width() - icon_space);
                                     ui.label(RichText::new(task.title).strong());
                                     widgets::caption(ui, task.subtitle());
                                 });

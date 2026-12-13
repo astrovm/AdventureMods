@@ -15,6 +15,16 @@ use support::scripts;
 use support::steam_fixture::{SteamFixture, create_sa2_fixture, create_sadx_fixture};
 use support::{EnvGuard, env_lock, leak_str};
 
+/// A command for a test that runs the CLI. `program` is the app, or `script`
+/// when the app needs a terminal. If the app opens its window instead of
+/// running the command, the window closes after one frame. Without this, the
+/// test would wait forever wherever a display exists, as under Xvfb.
+fn cli_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.env("ADVENTURE_MODS_QUIT_AFTER_FIRST_FRAME", "1");
+    command
+}
+
 fn add_fake_mod_archive(
     extract_root: &std::path::Path,
     key: &str,
@@ -280,6 +290,54 @@ fn setup_rejects_unknown_preset() {
 
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("Unknown preset"));
+}
+
+#[test]
+fn plain_setup_output_starts_with_the_version_and_has_no_banner_art() {
+    let fixture = create_sadx_fixture();
+    let cli = Cli::parse_from([
+        "adventure-mods",
+        "setup",
+        "--game",
+        "sadx",
+        "--game-path",
+        fixture.game_path.to_str().unwrap(),
+        "--preset",
+        "Nope",
+    ]);
+    let mut output = Vec::new();
+
+    let result = run_with_io(cli, false, &mut output);
+
+    assert!(result.is_err());
+    // The art is for a color terminal: a pipe or a log file gets one line.
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!("Adventure Mods v{}\n\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn setup_names_an_unknown_game_before_it_scans_steam() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("libraryfolders.vdf");
+    let cli = Cli::parse_from([
+        "adventure-mods",
+        "setup",
+        "--game",
+        "nope",
+        "--libraryfolders-vdf",
+        missing.to_str().unwrap(),
+    ]);
+    let mut output = Vec::new();
+
+    let error = run_with_io(cli, false, &mut output).unwrap_err();
+
+    // A scan would fail first, on the missing library file.
+    assert!(
+        error.to_string().contains("Unknown game 'nope'"),
+        "{error:#}"
+    );
 }
 
 #[test]
@@ -868,7 +926,7 @@ fn cli_setup_errors_start_on_new_line_after_progress_output() {
     ]);
 
     let binary = env!("CARGO_BIN_EXE_adventure-mods");
-    let output = Command::new(binary)
+    let output = cli_command(binary)
         .args([
             "setup",
             "--game",
@@ -908,7 +966,7 @@ fn interactive_setup_can_be_cancelled_via_tty() {
         fixture.game_path.display()
     );
 
-    let mut child = Command::new(script)
+    let mut child = cli_command(script)
         .args(["-qfec", &command, "/dev/null"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1012,7 +1070,7 @@ fn interactive_sa2_setup_completes_via_tty() {
         fixture.game_path.display()
     );
 
-    let mut child = Command::new(script)
+    let mut child = cli_command(script)
         .args(["-qfec", &command, "/dev/null"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1138,7 +1196,7 @@ fn interactive_sadx_preset_setup_completes_via_tty() {
         fixture.game_path.display()
     );
 
-    let mut child = Command::new(script)
+    let mut child = cli_command(script)
         .args(["-qfec", &command, "/dev/null"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1747,7 +1805,7 @@ fn gui_launch_without_a_display_exits_with_an_error() {
 
 /// `adventure-mods <args>` in the locale `vars` set.
 fn run_in_locale(args: &[&str], vars: &[(&str, &str)]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_adventure-mods"));
+    let mut command = cli_command(env!("CARGO_BIN_EXE_adventure-mods"));
     command.args(args).stdin(Stdio::null());
     for name in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
         command.env_remove(name);
@@ -1792,8 +1850,10 @@ fn language_preferences_and_the_c_locale_pick_the_language() {
 fn run_on_tty(args: &str, input: &[u8]) -> Option<(bool, String)> {
     Command::new("script").arg("--version").output().ok()?;
     let command = format!("\"{}\" {args}", env!("CARGO_BIN_EXE_adventure-mods"));
-    let mut child = Command::new("script")
+    let mut child = cli_command("script")
         .args(["-qfec", &command, "/dev/null"])
+        // NO_COLOR in the shell of the tests must not hide the banner.
+        .env_remove("NO_COLOR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1835,6 +1895,41 @@ fn interactive_setup_reports_detection_errors_via_tty() {
 }
 
 #[test]
+fn interactive_setup_with_a_game_path_shows_the_banner_and_does_not_scan_steam() {
+    let fixture = create_sa2_fixture();
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("libraryfolders.vdf");
+
+    // Pick Sonic Adventure 2 for the path, keep the default setup mode and
+    // languages, then decline the summary.
+    let Some((success, terminal)) = run_on_tty(
+        &format!(
+            "setup --game-path \"{}\" --libraryfolders-vdf \"{}\"",
+            fixture.game_path.display(),
+            missing.display()
+        ),
+        b"j\n\n\n\nn\n",
+    ) else {
+        return;
+    };
+
+    assert!(!success);
+    // A terminal of the default width has room for the art.
+    assert!(terminal.contains("⣀⡴⠶⡦⠴⠶⠦⠤"), "terminal was: {terminal}");
+    assert!(terminal.contains("Select game"), "terminal was: {terminal}");
+    assert!(
+        terminal.contains("Setup cancelled"),
+        "terminal was: {terminal}"
+    );
+    // The game folder is given, so the Steam libraries are not read: the
+    // missing library file does not matter.
+    assert!(
+        !terminal.contains("Library folders file not found"),
+        "terminal was: {terminal}"
+    );
+}
+
+#[test]
 fn interactive_setup_can_choose_mods_manually_via_tty() {
     let fixture = create_sa2_fixture();
 
@@ -1869,7 +1964,7 @@ fn interactive_setup_can_choose_mods_manually_via_tty() {
 #[cfg(target_os = "linux")]
 fn colors_on_a_terminal(envs: &[(&str, &str)]) -> bool {
     let program = env!("CARGO_BIN_EXE_adventure-mods");
-    let output = Command::new("script")
+    let output = cli_command("script")
         .args([
             "-qfec",
             &format!("{program} list-mods --game sa2"),

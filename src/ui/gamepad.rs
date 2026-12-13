@@ -379,6 +379,44 @@ mod tests {
     }
 
     #[test]
+    fn a_held_stick_repeats_after_a_delay_and_then_at_the_interval() {
+        let mut input = PadInput::default();
+        let start = Instant::now();
+        let x = |value| EventType::AxisChanged(Axis::LeftStickX, value, code());
+        assert_eq!(input.handle(x(0.9), start), Some(PadButton::Right));
+
+        // The first repeat waits for the long delay.
+        assert_eq!(input.wait(start), REPEAT_DELAY);
+        assert_eq!(input.repeat(start), None);
+        let first = start + REPEAT_DELAY;
+        assert_eq!(input.repeat(first), Some(PadButton::Right));
+
+        // The next ones come one interval apart, not sooner.
+        assert_eq!(input.wait(first), REPEAT_INTERVAL);
+        assert_eq!(input.repeat(first), None);
+        let second = first + REPEAT_INTERVAL;
+        assert_eq!(input.repeat(second), Some(PadButton::Right));
+    }
+
+    #[test]
+    fn the_stick_lets_go_only_inside_the_release_threshold() {
+        let mut input = PadInput::default();
+        let now = Instant::now();
+        let x = |value| EventType::AxisChanged(Axis::LeftStickX, value, code());
+        assert_eq!(input.handle(x(0.9), now), Some(PadButton::Right));
+
+        // Exactly at the threshold the direction is still held.
+        assert_eq!(input.handle(x(STICK_RELEASE), now), None);
+        assert_eq!(input.stick_x, Some(PadButton::Right));
+        assert_eq!(input.repeat(now + REPEAT_DELAY), Some(PadButton::Right));
+
+        // Just inside it, the stick is back at rest.
+        assert_eq!(input.handle(x(STICK_RELEASE - 0.01), now), None);
+        assert_eq!(input.stick_x, None);
+        assert_eq!(input.repeat(now + Duration::from_secs(5)), None);
+    }
+
+    #[test]
     fn pumping_sends_presses_and_repeats_until_the_app_stops_listening() {
         let mut events = vec![
             Some(EventType::ButtonPressed(Button::DPadRight, code())),
@@ -387,9 +425,14 @@ mod tests {
         ]
         .into_iter();
         let mut sent = Vec::new();
+        // The pump only ends when a send fails. Without the repeat it would
+        // read events forever, so the test gives up after a few reads.
+        let mut reads = 0;
 
         pump(
             |_| {
+                reads += 1;
+                assert!(reads <= 10, "the held direction never repeated");
                 let event = events.next().unwrap_or(None);
                 if event.is_none() {
                     std::thread::sleep(REPEAT_DELAY);

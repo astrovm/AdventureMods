@@ -500,6 +500,18 @@ mod tests {
         cache.store(&ctx, gone, decode(SCREENSHOT));
         assert!(!cache.slots.contains_key(gone));
 
+        // A picture named twice waits in the queue once.
+        cache.prefetch(&ctx, &[first, second, first]);
+        assert_eq!(queued(&cache), [first, second]);
+        // A worker takes `first` and decodes it. Asking for it again does not
+        // decode it a second time.
+        assert_eq!(cache.queue.next(), Some(first));
+        let pixel = egui::ColorImage::filled([1, 1], egui::Color32::BLACK);
+        cache.store(&ctx, first, Ok(pixel));
+        cache.prefetch(&ctx, &[first, second]);
+        assert_eq!(queued(&cache), [second]);
+        assert!(matches!(cache.slots.get(first), Some(Slot::Ready(_))));
+
         // Never more than the cache holds, or it would evict what it loads.
         let many: Vec<&'static str> =
             crate::setup::common::recommended_mods_for_game(GameKind::SADX)
@@ -573,10 +585,22 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_stops_when_the_cache_is_dropped() {
+    fn the_workers_stop_when_the_cache_is_dropped() {
         let ctx = egui::Context::default();
         let mut cache = ImageCache::new(&ctx);
         cache.get(&ctx, SCREENSHOT);
+        // Every worker keeps the queue alive for as long as it runs.
+        let queue = Arc::downgrade(&cache.queue);
+        assert!(queue.strong_count() > 1, "no worker started");
+
         drop(cache);
+
+        // Up to 20 s. The loop always runs once, so line coverage does not
+        // depend on how fast the threads end.
+        let stopped = (0..4000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            queue.strong_count() == 0
+        });
+        assert!(stopped, "a worker still waits for pictures to decode");
     }
 }

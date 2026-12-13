@@ -12,12 +12,18 @@ use adventure_mods::setup::common::{ModEntry, ModSource};
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// The tests read the app's English text, whatever the locale of the machine
-/// running them, and so do the copies of the app they start.
+/// running them, and so do the copies of the app they start. They also keep
+/// their settings in a scratch folder, so they neither read nor change the
+/// real settings of whoever runs them.
 #[ctor::ctor(unsafe)]
-fn use_english() {
+fn leave_the_machine_alone() {
     unsafe {
         std::env::set_var("LC_ALL", "C.UTF-8");
         std::env::remove_var("LANGUAGE");
+        std::env::set_var(
+            "XDG_CONFIG_HOME",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/config"),
+        );
     }
 }
 

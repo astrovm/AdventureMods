@@ -271,9 +271,8 @@ pub(crate) fn entries(source: &str) -> Vec<Entry> {
             entry.fuzzy |= line.split([',', ' ']).any(|flag| flag == "fuzzy");
             continue;
         }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+        // A blank line, a comment (`#`, `#.`, `#:`, `#~`) and any other line
+        // without a known keyword has no field, so it is skipped below.
         let (target, text) = match line.split_once(' ') {
             _ if line.starts_with('"') => (field, line),
             Some(("msgctxt", text)) => (Some(Field::Context), text),

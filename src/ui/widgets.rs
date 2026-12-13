@@ -686,6 +686,84 @@ mod tests {
     }
 
     #[test]
+    fn a_toggle_row_grows_to_hold_its_texts() {
+        let subtitle = "Restores the look of the Dreamcast version, with its original \
+                        menus, models, textures and lighting in every stage. It also \
+                        brings back the water, the fog and the sky of each level, the \
+                        cutscene effects, and the icons and fonts of the first release, \
+                        and it fixes many small mistakes of the later ports";
+        let harness = Harness::builder()
+            .with_size(egui::vec2(360.0, 600.0))
+            .build_ui(|ui| {
+                theme::apply_ui(ui);
+                toggle_row(ui, &mut false, "Dreamcast Conversion", subtitle);
+                toggle_row(ui, &mut false, "Short", "One line");
+            });
+
+        let tall = harness.get_by_label("Dreamcast Conversion").rect();
+        let short = harness.get_by_label("Short").rect();
+        assert!(tall.height() > 2.0 * short.height(), "{tall:?} {short:?}");
+        let texts: Vec<egui::Rect> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.visual_bounding_rect()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 4, "{texts:?}");
+        // The long description alone is taller than a short row, so its row
+        // must grow: both texts stay inside it, clear of its edges.
+        assert!(texts[1].height() > short.height(), "{texts:?}");
+        for text in &texts[..2] {
+            assert!(text.top() >= tall.top() + 8.0, "{text:?} {tall:?}");
+            assert!(text.bottom() <= tall.bottom() - 8.0, "{text:?} {tall:?}");
+        }
+        for text in &texts[2..] {
+            assert!(short.contains_rect(*text), "{text:?} {short:?}");
+        }
+    }
+
+    #[test]
+    fn an_icon_button_is_a_circle_that_shrinks_while_held_down() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(200.0, 200.0))
+            .build_ui(|ui| {
+                theme::apply_ui(ui);
+                icon_button(ui, "⟳", "Scan Again");
+            });
+        // Center and radius of the one circle on screen.
+        let circle = |harness: &Harness<'_>| {
+            let circles: Vec<(egui::Pos2, f32)> = harness
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Circle(circle) => Some((circle.center, circle.radius)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(circles.len(), 1, "{circles:?}");
+            circles[0]
+        };
+        let button = harness.get_by_label("Scan Again").rect();
+        assert_eq!(button.size(), Vec2::splat(theme::TARGET_HEIGHT));
+
+        // At rest the circle fills the button's square, edge to edge.
+        assert_eq!(circle(&harness), (button.center(), button.width() / 2.0));
+
+        // Held down, it is 2 points smaller all around and stays centered.
+        harness.hover_at(button.center());
+        harness.drag_at(button.center());
+        harness.run_steps(4);
+        assert_eq!(
+            circle(&harness),
+            (button.center(), button.width() / 2.0 - 2.0)
+        );
+    }
+
+    #[test]
     fn every_widget_renders_in_and_out_of_focus() {
         let mut harness = Harness::new_ui_state(
             |ui, clicks: &mut Vec<&'static str>| {

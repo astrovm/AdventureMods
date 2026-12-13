@@ -286,12 +286,24 @@ mod tests {
                     .iter()
                     .all(|s| s.kind.is_work())
             );
-            assert!(
-                steps[..first_work]
-                    .iter()
-                    .any(|s| s.id == StepId::LanguageOptions)
-            );
             assert_eq!(steps[last_work + 1].id, StepId::Complete);
+            // The languages are the last question, and the only text screen
+            // between the first and the last one. The main button counts on
+            // both: it says "Install" there.
+            assert_eq!(steps[first_work - 1].id, StepId::LanguageOptions);
+            let text_screens: Vec<StepId> = steps
+                .iter()
+                .filter(|s| matches!(s.kind, StepKind::Info))
+                .map(|s| s.id)
+                .collect();
+            assert_eq!(
+                text_screens,
+                [
+                    StepId::SteamConfig,
+                    StepId::LanguageOptions,
+                    StepId::Complete
+                ]
+            );
         }
     }
 
