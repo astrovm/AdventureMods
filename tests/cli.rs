@@ -342,7 +342,7 @@ fn setup_names_an_unknown_game_before_it_scans_steam() {
 
 #[test]
 fn setup_rejects_human_readable_mod_names_with_whitespace() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([
@@ -444,7 +444,7 @@ fn setup_rejects_human_readable_mod_names_with_whitespace() {
 
 #[test]
 fn setup_installs_all_recommended_sa2_mods_from_cli_flag() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
 
@@ -542,7 +542,7 @@ fn setup_installs_all_recommended_sa2_mods_from_cli_flag() {
 
 #[test]
 fn setup_installs_sadx_preset_from_cli_flag() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sadx_fixture();
 
@@ -665,7 +665,7 @@ fn setup_installs_sadx_preset_from_cli_flag() {
 
 #[test]
 fn setup_surfaces_mod_download_failures() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([
@@ -752,7 +752,7 @@ fn setup_surfaces_mod_download_failures() {
 
 #[test]
 fn setup_surfaces_archive_extraction_failures() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     scripts::install_fake_7zz_failing_all_but_dotnet(&fixture.fake_7zz, &fixture.extract_root);
@@ -849,7 +849,7 @@ fn setup_surfaces_archive_extraction_failures() {
 
 #[test]
 fn cli_setup_errors_start_on_new_line_after_progress_output() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     scripts::install_fake_7zz_failing_all_but_dotnet(&fixture.fake_7zz, &fixture.extract_root);
@@ -993,7 +993,7 @@ fn interactive_sa2_setup_completes_via_tty() {
         Err(_) => return,
     };
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
 
@@ -1104,7 +1104,7 @@ fn interactive_sadx_preset_setup_completes_via_tty() {
         Err(_) => return,
     };
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sadx_fixture();
 
@@ -1220,7 +1220,7 @@ fn interactive_sadx_preset_setup_completes_via_tty() {
 
 #[test]
 fn setup_installs_selected_mods_from_cli_flags() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
 
@@ -1371,7 +1371,7 @@ fn setup_installs_selected_mods_from_cli_flags() {
 
 #[test]
 fn setup_bails_without_mod_selection_in_noninteractive_mode() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let fixture = create_sa2_fixture();
     let cli = Cli::parse_from([
         "adventure-mods",
@@ -1658,7 +1658,7 @@ fn setup_stops_when_writing_the_plan_fails() {
 
 #[test]
 fn setup_surfaces_runtime_install_failures() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     // No .NET installer is served.
@@ -1680,7 +1680,7 @@ fn setup_surfaces_runtime_install_failures() {
 
 #[test]
 fn setup_surfaces_mod_manager_install_failures() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     // The mod manager is not served.
@@ -1702,7 +1702,7 @@ fn setup_surfaces_mod_manager_install_failures() {
 
 #[test]
 fn setup_surfaces_steam_conversion_failures() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sadx_fixture();
     // The Steam conversion tools are not served.

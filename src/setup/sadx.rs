@@ -446,7 +446,7 @@ mod tests {
 
         // The download client needs a TLS provider even for plain HTTP, so
         // install one here rather than rely on another test doing it first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let _guard = crate::test_env::lock();
         let fake_7zz = tools_dir.join("7zz");

@@ -89,7 +89,7 @@ fn unpooled_client() -> &'static Client {
 fn client_builder() -> reqwest::ClientBuilder {
     // reqwest needs a TLS provider before it builds a client. The app installs
     // one at startup, but library callers and tests may not have.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
         .read_timeout(STALL_TIMEOUT)
@@ -515,7 +515,7 @@ mod tests {
     const BODY: &[u8] = b"0123456789";
 
     fn init() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
 
     #[test]

@@ -7,7 +7,7 @@ use support::http_server::{Response, TestServer};
 
 #[test]
 fn download_rejects_html_responses() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let server = TestServer::start(std::collections::HashMap::from([(
         "/download",
         Response::Ok {
@@ -29,7 +29,7 @@ fn download_rejects_html_responses() {
 
 #[test]
 fn download_truncates_http_error_body_snippet() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let body = "x".repeat(300);
     let body: &'static str = Box::leak(body.into_boxed_str());
     let server = TestServer::start(std::collections::HashMap::from([(
@@ -55,7 +55,7 @@ fn download_truncates_http_error_body_snippet() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_prefetched_mod_waits_in_the_app_folder_of_the_users_cache() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = support::env_lock();
     let server = TestServer::start(std::collections::HashMap::from([(
         "/mod.7z",

@@ -30,7 +30,7 @@ const DREAMCAST_TEST: ModEntry = ModEntry {
 
 #[test]
 fn sadx_setup_completes_against_fake_steam_install() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sadx_fixture();
     let server = TestServer::start(HashMap::from([
@@ -204,7 +204,7 @@ fn sadx_setup_completes_against_fake_steam_install() {
 
 #[test]
 fn sadx_setup_can_rerun_on_existing_installation() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sadx_fixture();
     let server = TestServer::start(HashMap::from([

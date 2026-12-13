@@ -6,7 +6,7 @@ license = "MIT"
 
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 async-channel = "2"
 anyhow = "1"
 tracing = "0.1"

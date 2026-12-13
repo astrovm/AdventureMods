@@ -247,7 +247,7 @@ pub fn run_with_io(cli: Cli, use_color: bool, output: &mut dyn Write) -> Result<
 }
 
 pub fn initialize_crypto_provider() -> Result<()> {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow!("failed to install TLS crypto provider: already installed"))?;
     Ok(())
