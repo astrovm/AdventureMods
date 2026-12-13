@@ -446,12 +446,11 @@ struct Pending<'a> {
 
 impl<'a> Pending<'a> {
     fn stage(path: &'a Path, original: Option<&'a [u8]>, bytes: &[u8]) -> Result<Self> {
-        let mut file = NamedTempFile::new_in(path.parent().context("Missing Steam directory")?)?;
+        let parent = path.parent().context("Missing Steam directory")?;
+        let permissions = check_destination(parent, original.map(|_| path))?;
+        let mut file = NamedTempFile::new_in(parent)?;
         file.write_all(bytes)?;
-        if original.is_some() {
-            // A rename can replace a read-only file in a writable directory.
-            let permissions = fs::metadata(path)?.permissions();
-            ensure!(!permissions.readonly(), "Steam file is read-only");
+        if let Some(permissions) = permissions {
             file.as_file().set_permissions(permissions)?;
         }
         file.as_file().sync_all()?;
@@ -555,18 +554,18 @@ fn configure(
     let updated = shortcut
         .append(bytes.as_deref().unwrap_or(EMPTY))
         .context("Cannot configure Steam shortcuts.vdf")?;
-    // Check only the files that will actually change. A fully configured,
-    // read-only client is sufficient when updating the manager.
-    if new.is_some() {
-        check_destination(&dir, Some(&config))?;
-    }
-    if updated.is_some() {
-        check_destination(
-            if exists { &user_config } else { &user },
-            bytes.as_ref().map(|_| path.as_path()),
-        )?;
-    }
     if expected.is_none() {
+        // Check only the files that will actually change. A fully configured,
+        // read-only client is sufficient when updating the manager.
+        if new.is_some() {
+            check_destination(&dir, Some(&config))?;
+        }
+        if updated.is_some() {
+            check_destination(
+                if exists { &user_config } else { &user },
+                bytes.as_ref().map(|_| path.as_path()),
+            )?;
+        }
         return Ok((user, updated.is_none()));
     }
     if !exists {
@@ -579,7 +578,7 @@ fn configure(
     Ok((user, true))
 }
 
-fn check_destination(dir: &Path, file: Option<&Path>) -> Result<()> {
+fn check_destination(dir: &Path, file: Option<&Path>) -> Result<Option<fs::Permissions>> {
     if dir.metadata()?.permissions().readonly() {
         return Err(std::io::Error::new(
             ErrorKind::PermissionDenied,
@@ -587,14 +586,16 @@ fn check_destination(dir: &Path, file: Option<&Path>) -> Result<()> {
         )
         .into());
     }
-    if let Some(path) = file {
-        ensure!(
-            !path.metadata()?.permissions().readonly(),
-            "Steam file is read-only"
-        );
+    // A rename in a writable directory can replace a read-only file.
+    file.map(|path| {
+        let metadata = path.symlink_metadata()?;
+        ensure!(metadata.is_file(), "Expected a regular Steam file");
+        let permissions = metadata.permissions();
+        ensure!(!permissions.readonly(), "Steam file is read-only");
         fs::OpenOptions::new().write(true).open(path)?;
-    }
-    Ok(())
+        Ok(permissions)
+    })
+    .transpose()
 }
 
 #[cfg(test)]

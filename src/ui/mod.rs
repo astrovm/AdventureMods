@@ -39,22 +39,25 @@ pub fn launch_uri(uri: &str) {
 /// present, direct the user to the selected library instead of guessing.
 fn manager_launcher(
     root: &Path,
-    confined: bool,
+    flatpak_info: &Path,
     roots: &[PathBuf],
 ) -> std::io::Result<std::process::Command> {
     use crate::steam::shadow;
     use std::process::Command;
+    let confined = flatpak_info.is_file() || crate::steam::library::in_snap();
+    let selected = shadow::host_path(root);
+    let flatpak = shadow::flatpak_steam(root);
+    if roots.iter().any(|other| {
+        shadow::is_client(other)
+            && shadow::host_path(other) != selected
+            && (confined || shadow::flatpak_steam(other) == flatpak)
+    }) {
+        return Err(std::io::Error::other("Multiple Steam clients"));
+    }
     if confined {
-        let selected = shadow::host_path(root);
-        if roots
-            .iter()
-            .any(|other| shadow::host_path(other) != selected && shadow::is_client(other))
-        {
-            return Err(std::io::Error::other("Multiple Steam clients"));
-        }
         return Ok(Command::new("xdg-open"));
     }
-    if shadow::flatpak_steam(root) {
+    if flatpak {
         let mut command = Command::new("flatpak");
         command.args(["run", "com.valvesoftware.Steam"]);
         Ok(command)
@@ -65,8 +68,11 @@ fn manager_launcher(
 
 fn launch_manager(root: &Path, id: u64) -> std::io::Result<()> {
     use crate::steam::library;
-    let confined = Path::new("/.flatpak-info").is_file() || library::in_snap();
-    let mut launcher = manager_launcher(root, confined, &library::steam_roots())?;
+    let mut roots = library::steam_roots();
+    roots.extend(crate::setup::config::load_extra_library_paths(
+        crate::setup::config::app_settings().as_ref(),
+    ));
+    let mut launcher = manager_launcher(root, Path::new("/.flatpak-info"), &roots)?;
     let uri = format!("steam://rungameid/{id}");
     let mut child = launcher.arg(&uri).spawn()?;
     std::thread::spawn(move || {
@@ -146,19 +152,32 @@ mod tests {
             std::fs::create_dir_all(root.join("userdata/42"))?;
             std::fs::write(root.join("config/config.vdf"), "")?;
         }
-        let command = super::manager_launcher(&native, false, &roots)?;
+        let marker = tmp.path().join(".flatpak-info");
+        let command = super::manager_launcher(&native, &marker, &roots)?;
         assert_eq!(command.get_program(), "steam");
         assert_eq!(command.get_args().count(), 0);
-        let command = super::manager_launcher(&flat, false, &roots)?;
+        let command = super::manager_launcher(&flat, &marker, &roots)?;
         assert_eq!(command.get_program(), "flatpak");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["run", "com.valvesoftware.Steam"]
         );
+        let other = tmp.path().join("another");
+        std::fs::create_dir_all(other.join("config"))?;
+        std::fs::create_dir_all(other.join("userdata/21"))?;
+        std::fs::write(other.join("config/config.vdf"), "")?;
+        assert!(super::manager_launcher(&other, &marker, &roots).is_err());
+        let _guard = crate::test_env::lock();
+        let snap = std::env::var_os("SNAP");
+        crate::test_env::set_var("SNAP", Some(tmp.path()));
+        let snap_result = super::manager_launcher(&native, &marker, &roots);
+        crate::test_env::set_var("SNAP", snap);
+        assert!(snap_result.is_err());
+        std::fs::write(&marker, "[Application]")?;
         for root in &roots {
-            assert!(super::manager_launcher(root, true, &roots).is_err());
+            assert!(super::manager_launcher(root, &marker, &roots).is_err());
             let single = [root.clone(), tmp.path().join("stale")];
-            let command = super::manager_launcher(root, true, &single)?;
+            let command = super::manager_launcher(root, &marker, &single)?;
             assert_eq!(command.get_program(), "xdg-open");
         }
         Ok(())

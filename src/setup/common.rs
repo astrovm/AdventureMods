@@ -12,6 +12,9 @@ use super::steps::StepId;
 use super::{config, sa2, sadx, shadow_catalog, shadow_profile, types};
 use crate::steam::shadow;
 use crate::trf;
+
+#[path = "shadow_mods.rs"]
+mod shadow_mods;
 pub use types::{ModEntry, ModLink, ModPreset, ModSource};
 
 /// GitHub release URL for SA Mod Manager (x64).
@@ -388,6 +391,14 @@ fn write_metadata(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// Keep the previous installation at the staging path until the caller
+/// commits. An unsupported filesystem fails without replacing either file.
+pub(super) fn exchange(staged: &Path, live: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, staged, CWD, live, RenameFlags::EXCHANGE)
+        .with_context(|| format!("Could not replace {}", live.display()))
+}
+
 pub(super) fn writable_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> {
     let metadata = match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -667,10 +678,13 @@ pub(crate) fn check_shadow_mods(game: &Path, selected: &[&ModEntry]) -> Result<(
         !mods.is_symlink(),
         "Cannot install through a linked mods folder"
     );
+    let mut folders = Vec::new();
     for entry in selected {
-        check_shadow_destination(&mods, entry.dir_name.context("Missing Shadow mod folder")?)?;
+        let folder = entry.dir_name.context("Missing Shadow mod folder")?;
+        check_shadow_destination(&mods, folder)?;
+        folders.push(folder);
     }
-    Ok(())
+    shadow_profile::validate(game, &folders)
 }
 
 /// Decide whether `mod_entry` must be downloaded, checking an installed copy
@@ -833,28 +847,17 @@ pub fn install_mod_with_progress(
     }
 
     if let Some(dir_name) = mod_entry.dir_name {
-        // We know the target directory name. Find mod.ini in the staging
-        // tree to locate the mod's content root, then move it into place.
-        // A folder can appear while the archive is being prefetched. Pin
-        // the mods directory before checking it, through the final rename.
-        let handle = is_shadow_mod(mod_entry)
-            .then(|| shadow_profile::open_dir(&mods_dir))
-            .transpose()?;
-        let content_root = find_mod_root(&staging_dir).unwrap_or(staging_dir.clone());
-        if let Some(handle) = &handle {
-            let pinned = shadow_profile::directory(handle);
-            check_shadow_destination(&pinned, dir_name)?;
-            // Publish the source with the files. A failed metadata write must
-            // not leave a new folder indistinguishable from a manual install.
-            let source = ModSourceRecord {
+        if is_shadow_mod(mod_entry) {
+            shadow_mods::install(
+                &staging_dir,
+                &archive_path,
+                mod_entry,
+                &mods_dir,
+                dir_name,
                 url,
-                validator: None,
-                folder: Some(dir_name.to_owned()),
-            };
-            source.write(&content_root)?;
-            normalize_mod_version(&content_root)?;
-            replace_mod_dir(&content_root, &pinned.join(dir_name))?;
+            )?;
         } else {
+            let content_root = find_mod_root(&staging_dir).unwrap_or(staging_dir.clone());
             let dest = mods_dir.join(dir_name);
             replace_mod_dir(&content_root, &dest)?;
             write_default_settings(&dest, mod_entry.slug)?;

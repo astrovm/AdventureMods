@@ -271,7 +271,7 @@ pub struct SetupFlow {
     // Steam/Proton status for the current visit to the Steam step. Refreshed
     // whenever the user navigates or asks to check again.
     steam_status: Option<SteamConfigStatus>,
-    steam_folder: Option<PathBuf>,
+    steam_folders: Vec<PathBuf>,
     client: Option<shadow::Client>,
     estimates: Option<Vec<ModDownloadEstimate>>,
     estimates_rx: Option<Receiver<anyhow::Result<Vec<ModDownloadEstimate>>>>,
@@ -327,7 +327,7 @@ impl SetupFlow {
             selected_mods,
             languages,
             steam_status: None,
-            steam_folder: None,
+            steam_folders: Vec::new(),
             client: None,
             estimates: None,
             estimates_rx: None,
@@ -363,7 +363,9 @@ impl SetupFlow {
 
     /// Whether a picker dialog is open, so B closes it instead of going back.
     pub fn has_dialog(&self) -> bool {
-        self.picker.is_some()
+        // A second input can arrive in the same frame, before the app
+        // has drained the request and opened the native folder chooser.
+        self.picker.is_some() || self.events.contains(&SetupEvent::ChooseSteamFolder)
     }
 
     fn step(&self) -> Option<&SetupStep> {
@@ -683,26 +685,35 @@ impl SetupFlow {
             .unwrap_or(last.max(start))
     }
 
+    pub(super) fn steam_root(&self) -> Option<&Path> {
+        self.steam_folders.first().map(PathBuf::as_path)
+    }
+
     pub(super) fn recheck_steam(&mut self, folder: PathBuf) {
-        self.steam_folder = Some(folder);
+        self.steam_folders = vec![folder];
+        self.client = None;
         self.steam_status = None;
         self.focus_primary = true;
+    }
+
+    pub(super) fn grant_proton_library(&mut self, root: PathBuf, library: PathBuf) {
+        self.recheck_steam(root);
+        self.steam_folders.push(library);
     }
 
     fn steam_status(&mut self) -> &SteamConfigStatus {
         let work = self.work;
         let game = &self.game;
         self.steam_status
-            .get_or_insert_with(|| (work.steam_config_status)(game, self.steam_folder.as_slice()))
+            .get_or_insert_with(|| (work.steam_config_status)(game, &self.steam_folders))
     }
 
     pub fn on_next(&mut self) {
-        // Ignore presses while a step is running.
-        if self.busy() {
+        if self.busy() || self.has_dialog() {
             return;
         }
-        // Continue / Check Again should see what Steam looks like right now.
-        self.steam_status = None;
+        // Only Confirm Access can accept the exact grant the user saw.
+        let displayed = self.steam_status.take().and_then(|status| status.client);
 
         if self.error.is_some() {
             // Retry the current step.
@@ -717,11 +728,15 @@ impl SetupFlow {
             return;
         }
         if step_id == StepId::SteamConfig {
-            if !self.steam_status().ready {
+            let status = self.steam_status();
+            let needs_confirmation = status.client.as_ref().is_some_and(|client| {
+                client.access_prompt.is_some() && Some(client) != displayed.as_ref()
+            });
+            if !status.ready || needs_confirmation {
                 self.focus_primary = true;
                 return;
             }
-            self.client = self.steam_status().client.clone();
+            self.client = status.client.clone();
         }
         if step_id == StepId::SelectMods
             && self.game.kind == GameKind::Shadow

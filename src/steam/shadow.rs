@@ -184,7 +184,7 @@ fn steam_root(
         let root = library::try_canonicalize(&root);
         if !proton::has_proton_10(&root, grants) {
             error = anyhow!(tr!(
-                "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
+                "Install Proton 10.0 from Tools and exit Steam. If Proton is on another drive, use Choose Steam Folder to select that library."
             ));
             continue;
         }
@@ -267,6 +267,11 @@ pub(crate) fn recheck(game: &Path, selected: Option<&Client>) -> Result<Client> 
         "{}",
         tr!("The Steam account or game folder changed. Start setup again.")
     );
+    ensure!(
+        current.access_prompt.is_none() || current.access_prompt == prior.access_prompt,
+        "{}",
+        current.access_prompt.as_deref().unwrap_or_default()
+    );
     Ok(current)
 }
 
@@ -291,7 +296,7 @@ fn check_game(game: &Path) -> Result<()> {
             )
         );
     }
-    crate::setup::shadow_profile::validate(game)
+    crate::setup::shadow_profile::validate(game, &[])
 }
 
 pub fn folder_hint() -> &'static str {

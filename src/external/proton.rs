@@ -504,6 +504,14 @@ fn steam_libraries(steam_root: &Path, game_steamapps: &Path) -> Vec<PathBuf> {
     dedupe_paths(libraries)
 }
 
+/// Accept only a library this client lists and which contains Proton 10.
+pub(crate) fn granted_proton_library(steam_root: &Path, grant: &Path) -> Option<PathBuf> {
+    steam_libraries(steam_root, &steam_root.join("steamapps"))
+        .iter()
+        .filter_map(|path| library::resolve_granted_steam_library(grant, path))
+        .find(|path| !find_tool_dirs("proton_10", std::slice::from_ref(path), &[]).is_empty())
+}
+
 /// A non-Steam shortcut has no library of its own.
 pub(crate) fn has_proton_10(steam_root: &Path, grants: &[PathBuf]) -> bool {
     let mut libraries = steam_libraries(steam_root, &steam_root.join("steamapps"));

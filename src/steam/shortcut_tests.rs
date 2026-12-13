@@ -446,7 +446,7 @@ fn malformed_or_ambiguous_login_never_falls_back_to_another_account() -> Result<
         "\"76561197960265770\" \"value\"".to_owned(),
     ] {
         fs::write(root.join(LOGIN), format!("\"users\" {{ {users} }}"))?;
-        assert!(setup(root).is_err(), "{users}");
+        assert!(setup(root).is_err(), "invalid Steam login accepted");
         assert_eq!(fs::read_to_string(root.join(CONFIG))?, BASE);
         assert!(!root.join(SHORTCUTS).exists());
     }

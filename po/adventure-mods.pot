@@ -851,6 +851,11 @@ msgstr ""
 msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr ""
 
+#: src/setup/shadow_profile.rs
+#, rust-format
+msgid "Disable {manual} in SA Mod Manager before installing {selected}."
+msgstr ""
+
 #: src/setup/steps.rs
 msgid "Install .NET Runtime"
 msgstr ""
@@ -955,7 +960,7 @@ msgid "Sign in to Steam, install Proton 10.0 from Tools, then exit Steam."
 msgstr ""
 
 #: src/steam/shadow.rs
-msgid "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
+msgid "Install Proton 10.0 from Tools and exit Steam. If Proton is on another drive, use Choose Steam Folder to select that library."
 msgstr ""
 
 #: src/steam/shadow.rs
@@ -997,7 +1002,7 @@ msgid "Failed to detect Steam libraries: {error}"
 msgstr ""
 
 #: src/ui/app.rs
-msgid "Choose the Steam folder that contains config and userdata."
+msgid "Choose the Steam folder that contains config and userdata, or its library with Proton 10.0."
 msgstr ""
 
 #: src/ui/app.rs

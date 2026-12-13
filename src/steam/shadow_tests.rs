@@ -324,6 +324,12 @@ fn steam_flatpak_requires_its_own_access_to_the_selected_game() -> Result<()> {
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
             results.push(check());
         }
+        let verified = check()?;
+        fs::remove_file(program)?;
+        let new_prompt = recheck(&game, Some(&verified)).expect_err("new access confirmation");
+        assert!(new_prompt.to_string().contains("Flatseal"));
+        let confirmed = check()?;
+        assert_eq!(recheck(&game, Some(&confirmed))?, confirmed);
         crate::test_env::set_var("PATH", old);
         results
     };
@@ -397,5 +403,25 @@ esac
             .expect("unknown access")
             .contains("/var/lib/flatpak/app/")
     );
+    Ok(())
+}
+
+#[test]
+fn blocked_prefix_components_and_wrong_game_reject_an_install_before_download() -> Result<()> {
+    let (tmp, game, root) = fixture()?;
+    let roots = std::slice::from_ref(&root);
+    let initial = check_setup(&game, roots)?;
+    let other = tmp.path().join("other");
+    fs::create_dir(&other)?;
+    fs::write(other.join("ShadowRecomp"), b"\x7fELF")?;
+    let error = recheck(&other, Some(&initial)).expect_err("game changed");
+    assert!(error.to_string().contains("game folder changed"));
+    fs::create_dir_all(&initial.prefix)?;
+    fs::write(initial.prefix.join("pfx"), b"personal")?;
+    assert!(check_setup(&game, roots).is_err());
+    assert_eq!(fs::read(initial.prefix.join("pfx"))?, b"personal");
+    assert!(folder_hint().contains("contains ShadowRecomp"));
+    assert!(setup_message().contains("Proton 10.0"));
+    assert!(finish_message().contains("SA Mod Manager"));
     Ok(())
 }

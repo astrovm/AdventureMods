@@ -11,8 +11,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::config;
+use super::{config, shadow_catalog};
 use crate::steam::library;
+use crate::trf;
 
 const MANAGER: &str = "Profiles.json";
 const NATIVE: &str = "profiles.json";
@@ -97,6 +98,9 @@ impl ProfileId {
 #[derive(Deserialize, Serialize)]
 struct Original {
     file: ProfileId,
+    // A copy to another drive changes every inode. Never fall back to
+    // matching a filename alone, even if the whole directory moved.
+    applied: Option<Vec<String>>,
     mods: Mods,
     catalog: BTreeSet<String>,
 }
@@ -124,6 +128,7 @@ impl Original {
 
 #[derive(Deserialize, Serialize)]
 struct Backup {
+    directory: Option<ProfileId>,
     profiles: BTreeMap<String, Original>,
     index: IndexCase,
 }
@@ -148,21 +153,54 @@ fn parse_backup(dir: &Path, bytes: &[u8]) -> Result<Backup> {
             files.insert(id, name.to_owned());
         }
     }
+    let here = ProfileId::from_file(&dir.metadata()?);
+    let moved = backup
+        .directory
+        .replace(here)
+        .is_some_and(|old| old != here);
     let mut resolved = BTreeMap::new();
-    for (filename, saved) in backup.profiles {
-        profile_path(dir, &filename)?;
+    for (filename, mut saved) in backup.profiles {
+        let path = profile_path(dir, &filename)?;
         for name in &saved.catalog {
             validate_catalog_entry(name)?;
         }
-        let current = files
-            .remove(&saved.file)
-            .context("Managed Shadow profile is missing or was replaced")?;
+        let current = if let Some(name) = files.remove(&saved.file) {
+            name
+        } else {
+            let (_, data) = read_index(dir)?;
+            let index: Index = serde_json::from_slice(data.as_deref().unwrap_or(DEFAULT_INDEX))?;
+            let listed = index
+                .profiles_list
+                .iter()
+                .any(|entry| entry.filename == filename);
+            let Some(bytes) = read_file(&path)? else {
+                // Deleting a profile in the manager removes its entry too.
+                ensure!(!listed, "Managed Shadow profile is missing");
+                continue;
+            };
+            let profile: Profile = serde_json::from_slice(&bytes)?;
+            let active: Vec<_> = profile
+                .mods
+                .enabled_mods
+                .into_iter()
+                .filter(|name| saved.catalog.contains(name))
+                .collect();
+            ensure!(
+                moved && listed && saved.applied.as_ref() == Some(&active),
+                "Managed Shadow profile was replaced"
+            );
+            saved.file = ProfileId::from_file(&path.metadata()?);
+            filename
+        };
         let path = profile_path(dir, &current)?;
         ensure!(
             path.symlink_metadata()?.nlink() == 1,
             "Linked Shadow profile"
         );
-        resolved.insert(current, saved);
+        ensure!(
+            resolved.insert(current, saved).is_none(),
+            "Ambiguous Shadow profile"
+        );
     }
     backup.profiles = resolved;
     Ok(backup)
@@ -236,7 +274,7 @@ pub(super) fn directory(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
-fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+pub(super) fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     (left.dev(), left.ino()) == (right.dev(), right.ino())
 }
 
@@ -289,7 +327,10 @@ struct Edit {
 impl Edit {
     // The manager does not participate in our directory lock. Check its
     // last save both when publishing an edit and when undoing one.
-    fn publish(&self, prepared: Option<tempfile::NamedTempFile>) -> Result<()> {
+    fn publish(
+        &self,
+        prepared: Option<tempfile::NamedTempFile>,
+    ) -> Result<Option<tempfile::NamedTempFile>> {
         ensure!(
             read_file(&self.path)? == self.before,
             "Shadow profile changed during setup"
@@ -300,17 +341,37 @@ impl Edit {
                 None => super::common::replacement_file(&self.path)?,
             };
             tmp.write_all(bytes)?;
-            tmp.persist(&self.path)?;
+            if self.before.is_some() {
+                // Keep the actual file for rollback. Rewriting its bytes
+                // would invalidate the identity saved in the previous backup.
+                super::common::exchange(tmp.path(), &self.path)?;
+                return Ok(Some(tmp));
+            }
+            tmp.persist_noclobber(&self.path)?;
         } else {
             super::common::writable_permissions(&self.path)?;
             fs::remove_file(&self.path)?;
+        }
+        Ok(None)
+    }
+
+    fn undo(mut self, previous: Option<tempfile::NamedTempFile>) -> Result<()> {
+        if let Some(old) = previous {
+            ensure!(
+                read_file(&self.path)? == self.after,
+                "Shadow profile changed during setup"
+            );
+            old.persist(&self.path)?;
+        } else {
+            std::mem::swap(&mut self.before, &mut self.after);
+            self.publish(None)?;
         }
         Ok(())
     }
 }
 
 #[derive(Default)]
-struct Edits(Vec<Edit>);
+struct Edits(Vec<(Edit, Option<tempfile::NamedTempFile>)>);
 
 impl Edits {
     fn write(
@@ -340,8 +401,8 @@ impl Edits {
     }
 
     fn commit(&mut self, change: Edit, prepared: Option<tempfile::NamedTempFile>) -> Result<()> {
-        change.publish(prepared)?;
-        self.0.push(change);
+        let previous = change.publish(prepared)?;
+        self.0.push((change, previous));
         Ok(())
     }
 
@@ -351,9 +412,8 @@ impl Edits {
     }
 
     fn rollback(self, mut cause: anyhow::Error) -> anyhow::Error {
-        for mut change in self.0.into_iter().rev() {
-            std::mem::swap(&mut change.before, &mut change.after);
-            if let Err(error) = change.publish(None) {
+        for (change, previous) in self.0.into_iter().rev() {
+            if let Err(error) = change.undo(previous) {
                 cause = cause.context(format!("Could not roll back profile changes: {error}"));
             }
         }
@@ -387,22 +447,64 @@ pub fn apply(game: &Path, selected: &[&str], catalog: &[&str]) -> Result<()> {
         super::common::check_shadow_destination(&game.join("mods"), name)?;
     }
     let handle = profiles(game, true)?.context("Missing profile directory")?;
-    update(game, &handle, Some((selected, catalog)))
+    update(game, &handle, selected, Some(catalog))
 }
 
 /// Read the active profile and recovery record before downloading anything
 /// or changing Steam. Check them again under the same lock at install time.
-pub(crate) fn validate(game: &Path) -> Result<()> {
+pub(crate) fn validate(game: &Path, selected: &[&str]) -> Result<()> {
     if let Some(handle) = profiles(game, false)? {
-        update(game, &handle, None)?;
+        update(game, &handle, selected, None)?;
     }
     Ok(())
 }
 
-fn update(game: &Path, handle: &File, changes: Option<(&[&str], &[&str])>) -> Result<()> {
-    handle.try_lock()?;
+/// Never silently turn off a manual mod or combine it with files that
+/// replace the same game assets. Ignore unrelated, missing or linked mods.
+fn check_manual_mods(game: &Path, enabled: &[String], selected: &[&str]) -> Result<()> {
+    let mods = game.join("mods");
+    for name in enabled {
+        if validate_name(name).is_err() || super::common::can_manage_shadow_mod(&mods, name) {
+            continue;
+        }
+        let Ok(handle) = open_dir(&mods.join(name)) else {
+            continue;
+        };
+        let Ok(Some(bytes)) = read_file(&directory(&handle).join("mod.ini")) else {
+            continue;
+        };
+        let Some(manual) = shadow_catalog::identify(&String::from_utf8_lossy(&bytes)) else {
+            continue;
+        };
+        if let Some(other) = shadow_catalog::RECOMMENDED_MODS.iter().find(|entry| {
+            entry
+                .dir_name
+                .is_some_and(|folder| selected.contains(&folder))
+                && shadow_catalog::conflicts(manual, entry)
+        }) {
+            let message = trf!(
+                "Disable {manual} in SA Mod Manager before installing {selected}.",
+                manual = name,
+                selected = other.name
+            );
+            anyhow::bail!("{message}");
+        }
+    }
+    Ok(())
+}
+
+fn update(game: &Path, handle: &File, selected: &[&str], catalog: Option<&[&str]>) -> Result<()> {
+    // Prefetch workers read the same active profile in parallel.
+    if catalog.is_some() {
+        handle.try_lock()?;
+    } else {
+        handle.try_lock_shared()?;
+    }
     let dir = directory(handle);
     let (case, data) = read_index(&dir)?;
+    if case != IndexCase::Native {
+        super::common::writable_permissions(&dir.join(MANAGER))?;
+    }
     let index: Index = serde_json::from_slice(data.as_deref().unwrap_or(DEFAULT_INDEX))
         .context("Invalid Shadow profile index")?;
     let entry = index
@@ -424,11 +526,13 @@ fn update(game: &Path, handle: &File, changes: Option<(&[&str], &[&str])>) -> Re
     let mut backup = match &recorded {
         Some(bytes) => parse_backup(&dir, bytes)?,
         None => Backup {
+            directory: Some(ProfileId::from_file(&handle.metadata()?)),
             profiles: BTreeMap::new(),
             index: case,
         },
     };
-    let Some((selected, catalog)) = changes else {
+    check_manual_mods(game, &profile.mods.enabled_mods, selected)?;
+    let Some(catalog) = catalog else {
         super::common::writable_permissions(&path)?;
         super::common::writable_permissions(&backup_path)?;
         return Ok(());
@@ -442,6 +546,7 @@ fn update(game: &Path, handle: &File, changes: Option<(&[&str], &[&str])>) -> Re
         .entry(entry.filename.clone())
         .or_insert_with(|| Original {
             file: identity,
+            applied: None,
             mods: profile.mods.clone(),
             catalog: BTreeSet::new(),
         });
@@ -452,6 +557,7 @@ fn update(game: &Path, handle: &File, changes: Option<(&[&str], &[&str])>) -> Re
         .catalog
         .retain(|name| super::common::can_manage_shadow_mod(&game.join("mods"), name));
     original.edit(&mut profile.mods, Some(selected));
+    original.applied = Some(selected.iter().map(|name| name.to_string()).collect());
 
     let after = Some(serde_json::to_vec_pretty(&profile)?);
     let changed = previous != after;

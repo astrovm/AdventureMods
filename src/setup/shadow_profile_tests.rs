@@ -413,6 +413,7 @@ proptest::proptest! {
             mods_list: entries.iter().rev().map(|&i| names[usize::from(i)].to_owned()).collect(),
         };
         let original = super::Original {
+            applied: None,
             file: super::ProfileId { inode: 42, created: None },
             mods: mods.clone(),
             catalog: CATALOG.iter().map(|s| s.to_string()).collect(),
@@ -626,5 +627,240 @@ fn manual_mod_with_a_catalog_folder_keeps_its_activation() -> Result<()> {
     assert_eq!(native_profile(&dir)?, original);
     assert!(restore(game.path())?);
     assert_eq!(native_profile(&dir)?, original);
+    Ok(())
+}
+
+#[test]
+fn restore_refuses_a_hard_link_that_makes_a_profile_rename_ambiguous() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let file = dir.join("Default.json");
+    let before = fs::read(&file)?;
+    let second = dir.join("Other.json");
+    fs::hard_link(&file, &second)?;
+    assert!(
+        restore(game.path())
+            .expect_err("ambiguous")
+            .to_string()
+            .contains("Linked")
+    );
+    assert_eq!(fs::read(&file)?, before);
+    assert_eq!(fs::read(&second)?, before);
+    fs::remove_file(&second)?;
+    assert!(restore(game.path())?);
+    Ok(())
+}
+
+#[test]
+fn failed_index_cleanup_keeps_managed_profiles_recoverable() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let path = dir.join("Default.json");
+    let open = fs::File::open(&path)?;
+    let mut profile = read(&path)?;
+    profile["EnabledMods"] = json!(["User", "reloaded"]);
+    fs::write(&path, profile.to_string())?;
+    let extra = dir.join("Profiles.json");
+    fs::copy(dir.join("profiles.json"), &extra)?;
+    fs::set_permissions(&extra, fs::Permissions::from_mode(0o444))?;
+    assert!(apply(game.path(), &["ui-fixes"], CATALOG).is_err());
+    assert_eq!(read(&path)?, profile);
+    fs::remove_file(extra)?;
+    apply(game.path(), &["ui-fixes"], CATALOG)?;
+    assert!(restore(game.path())?);
+    assert_eq!(read(&path)?["EnabledMods"], json!(["User"]));
+    drop(open);
+    Ok(())
+}
+
+#[test]
+fn rollback_after_a_profile_switch_keeps_the_original_file_identity() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let path = dir.join("Default.json");
+    let open = fs::File::open(&path)?;
+    let before = fs::read(&path)?;
+    let result = super::Edits::run(|edits| {
+        edits.write(
+            path.clone(),
+            Some(before.clone()),
+            &json!({"EnabledMods":[]}),
+        )?;
+        anyhow::bail!("index changed")
+    });
+    assert!(result.is_err());
+    assert!(super::same_file(&open.metadata()?, &path.metadata()?));
+    assert_eq!(fs::read(&path)?, before);
+    assert!(restore(game.path())?);
+    Ok(())
+}
+
+#[test]
+fn moving_the_complete_game_to_another_drive_keeps_recovery() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    let original = json!({"EnabledMods":["ui-fixes","User"],"ModsList":["Other"]});
+    fs::write(dir.join("Default.json"), original.to_string())?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    for reapply in [false, true] {
+        let (copy, target) = game_with_profiles()?;
+        for file in fs::read_dir(&dir)? {
+            let file = file?;
+            fs::copy(file.path(), target.join(file.file_name()))?;
+        }
+        super::validate(copy.path(), &[])?;
+        if reapply {
+            apply(copy.path(), &["High-Res"], CATALOG)?;
+        }
+        assert!(restore(copy.path())?);
+        assert_eq!(native_profile(&target)?, original);
+        assert!(is_managed(game.path()));
+    }
+    Ok(())
+}
+
+#[test]
+fn deleted_inactive_profile_does_not_block_other_profiles_or_match_a_reuse() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let default = dir.join("Default.json");
+    let old = fs::File::open(&default)?;
+    let custom = dir.join("Custom.json");
+    fs::write(&custom, r#"{"EnabledMods":["Personal"]}"#)?;
+    fs::write(
+        dir.join("profiles.json"),
+        r#"{"ProfilesList":[{"Filename":"Custom.json"}]}"#,
+    )?;
+    apply(game.path(), &["ui-fixes"], CATALOG)?;
+    fs::remove_file(&default)?;
+    fs::write(&default, r#"{"EnabledMods":["Other","reloaded"]}"#)?;
+    assert!(restore(game.path()).is_err());
+    assert_eq!(read(&default)?["EnabledMods"], json!(["Other", "reloaded"]));
+    fs::remove_file(&default)?;
+    apply(game.path(), &["High-Res"], CATALOG)?;
+    assert!(restore(game.path())?);
+    assert!(!default.exists());
+    assert_eq!(read(&custom)?["EnabledMods"], json!(["Personal"]));
+    drop(old);
+    Ok(())
+}
+
+#[test]
+fn failed_restore_can_be_retried_after_fixing_directory_permissions() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+    let result = restore(game.path());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    assert!(result.is_err());
+    assert!(restore(game.path())?);
+    Ok(())
+}
+
+#[test]
+fn parallel_downloads_share_the_profile_lock_but_block_activation() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let reader = fs::File::open(&dir)?;
+    reader.try_lock_shared()?;
+    super::validate(game.path(), &["ui-fixes"])?;
+    assert!(apply(game.path(), &["ui-fixes"], CATALOG).is_err());
+    assert!(restore(game.path()).is_err());
+    drop(reader);
+    assert!(restore(game.path())?);
+    Ok(())
+}
+
+#[test]
+fn manual_mod_conflicts_are_checked_again_when_the_profile_is_published() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    let manual = game.path().join("mods/Manual");
+    fs::create_dir(&manual)?;
+    let source = dir.join("Default.json");
+    let original = br#"{"EnabledMods":["Manual","..","Missing","Linked"]}"#;
+    fs::write(&source, original)?;
+    std::os::unix::fs::symlink(&manual, game.path().join("mods/Linked"))?;
+    super::validate(game.path(), &["ui-fixes"])?;
+    fs::write(manual.join("mod.ini"), "Name=Shadow Reloaded")?;
+    assert!(apply(game.path(), &["ui-fixes"], CATALOG).is_err());
+    assert!(!is_managed(game.path()));
+    assert_eq!(fs::read(source)?, original);
+    Ok(())
+}
+
+#[test]
+fn moved_recovery_never_attaches_to_different_mods_or_an_unlisted_profile() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let (copy, target) = game_with_profiles()?;
+    for file in fs::read_dir(&dir)? {
+        let file = file?;
+        fs::copy(file.path(), target.join(file.file_name()))?;
+    }
+    let profile = target.join("Default.json");
+    let applied = fs::read(&profile)?;
+    let modified = br#"{"EnabledMods":["Personal","ui-fixes"]}"#;
+    fs::write(&profile, modified)?;
+    assert!(restore(copy.path()).is_err());
+    assert_eq!(fs::read(&profile)?, modified);
+    fs::write(&profile, applied)?;
+    fs::write(
+        target.join("profiles.json"),
+        r#"{"ProfilesList":[{"Filename":"Custom.json"}]}"#,
+    )?;
+    assert!(restore(copy.path()).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_manager_save_before_publish_cannot_be_overwritten() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let profile = dir.join("Default.json");
+    let saved = fs::read(&profile)?;
+    let manager_edit = br#"{"EnabledMods":["User","reloaded"]}"#;
+    fs::write(&profile, manager_edit)?;
+    let result = super::Edits::run(|edits| {
+        edits.write(
+            profile.clone(),
+            Some(saved),
+            &json!({"EnabledMods":["ui-fixes"]}),
+        )
+    });
+    assert!(
+        result
+            .expect_err("manager save")
+            .to_string()
+            .contains("changed")
+    );
+    assert_eq!(fs::read(&profile)?, manager_edit);
+    assert!(restore(game.path())?);
+    assert_eq!(read(&profile)?["EnabledMods"], json!(["User"]));
+    Ok(())
+}
+
+#[test]
+fn a_portable_copy_and_a_renamed_file_cannot_claim_the_same_profile() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let profile = dir.join("Default.json");
+    let renamed = dir.join("Second.json");
+    fs::rename(&profile, &renamed)?;
+    fs::write(
+        dir.join("profiles.json"),
+        r#"{"ProfilesList":[{"Filename":"Second.json"}]}"#,
+    )?;
+    // Simulate a merged folder with two recovery entries. Both match
+    // Second.json, one by original file identity and one by copied name.
+    let backup = dir.join(BACKUP);
+    let mut record = read(&backup)?;
+    record["directory"]["inode"] = json!(0);
+    record["profiles"]["Second.json"] = record["profiles"]["Default.json"].clone();
+    record["profiles"]["Second.json"]["file"]["inode"] = json!(0);
+    fs::write(&backup, record.to_string())?;
+    let error = restore(game.path()).expect_err("ambiguous profile");
+    assert!(error.to_string().contains("Ambiguous"), "{error}");
+    assert_eq!(read(&renamed)?["EnabledMods"], json!(["reloaded"]));
     Ok(())
 }

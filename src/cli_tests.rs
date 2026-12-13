@@ -2474,10 +2474,7 @@ fn shadow_cli_normalizes_aliases_in_both_setup_modes() -> anyhow::Result<()> {
 /// selected client. A failed update check must leave them usable offline.
 #[test]
 fn shadow_cli_uses_its_own_prefix_and_reports_each_step_offline() -> anyhow::Result<()> {
-    use crate::external::{
-        runtime_installer,
-        test_http::{Reply, serve},
-    };
+    use crate::external::test_http::{Reply, serve};
     use crate::steam::shadow;
     use crate::test_env::set_var;
     use std::fs;
@@ -2509,9 +2506,18 @@ fn shadow_cli_uses_its_own_prefix_and_reports_each_step_offline() -> anyhow::Res
         let id = shadow::launch_id(&game)? >> 32;
         let prefix = steam.join(format!("steamapps/compatdata/{id}/pfx"));
         for major in [8, 10] {
-            fs::create_dir_all(
-                runtime_installer::windows_desktop_app_dir(&prefix).join(format!("{major}.0.1")),
-            )?;
+            for dir in [
+                "host/fxr",
+                "shared/Microsoft.NETCore.App",
+                "shared/Microsoft.WindowsDesktop.App",
+            ] {
+                fs::create_dir_all(
+                    prefix
+                        .join("drive_c/Program Files/dotnet")
+                        .join(dir)
+                        .join(format!("{major}.0.1")),
+                )?;
+            }
         }
         let originals = [
             ("HOME", tmp.path().to_path_buf()),
@@ -2631,5 +2637,53 @@ fn shadow_cli_requires_permission_confirmation_when_flatpak_is_unavailable() -> 
             ..
         }))
     ));
+    Ok(())
+}
+
+#[test]
+fn shadow_in_a_sandbox_prompts_before_installing_to_flatpak_steam() -> anyhow::Result<()> {
+    use crate::test_env::set_var;
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path().join("My Shadow");
+    let steam = tmp
+        .path()
+        .join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+    fs::create_dir_all(&game)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "stub")?;
+    fs::create_dir_all(steam.join("config"))?;
+    fs::create_dir_all(steam.join("userdata/42"))?;
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let mut args = empty_setup_args();
+    args.game = Some("shadow".into());
+    args.game_path = Some(game.clone());
+    args.width = Some(1280);
+    args.height = Some(800);
+    args.mods = Some("none".into());
+    args.detect.steam_libraries = vec![steam.clone()];
+    let mut bytes = Vec::new();
+    let _lock = crate::test_env::lock();
+    let previous = std::env::var_os("PATH");
+    set_var("PATH", Some(tmp.path()));
+    let result = super::run_setup(args, &mut CliOutput::new(&mut bytes, false));
+    set_var("PATH", previous);
+    let error = result.expect_err("no confirmed access");
+    assert!(
+        error.to_string().contains("--steam-access-confirmed"),
+        "{error:#}"
+    );
+    let text = String::from_utf8(bytes)?;
+    assert!(
+        text.contains("Flatseal") && text.contains(&game.display().to_string()),
+        "{text}"
+    );
+    assert!(!game.join(".adventure-mods").exists());
+    assert!(!steam.join("steamapps/compatdata").exists());
     Ok(())
 }

@@ -857,6 +857,11 @@ msgstr "Mantiene la jugabilidad original y mejora los gráficos, la interfaz y e
 msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr "{first} y {second} reemplazan los mismos archivos. Elegí uno o usá un preset."
 
+#: src/setup/shadow_profile.rs
+#, rust-format
+msgid "Disable {manual} in SA Mod Manager before installing {selected}."
+msgstr "Desactivá {manual} en SA Mod Manager antes de instalar {selected}."
+
 #: src/setup/steps.rs
 msgid "Install .NET Runtime"
 msgstr "Instalar el runtime de .NET"
@@ -961,8 +966,8 @@ msgid "Sign in to Steam, install Proton 10.0 from Tools, then exit Steam."
 msgstr "Iniciá sesión en Steam, instalá Proton 10.0 desde Herramientas y salí de Steam."
 
 #: src/steam/shadow.rs
-msgid "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
-msgstr "Instalá Proton 10.0 desde Herramientas en tu biblioteca de Steam y salí de Steam."
+msgid "Install Proton 10.0 from Tools and exit Steam. If Proton is on another drive, use Choose Steam Folder to select that library."
+msgstr "Instalá Proton 10.0 desde Herramientas y cerrá Steam. Si Proton está en otra unidad, usá Elegir carpeta de Steam para seleccionar esa biblioteca."
 
 #: src/steam/shadow.rs
 msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
@@ -1003,8 +1008,8 @@ msgid "Failed to detect Steam libraries: {error}"
 msgstr "No se pudieron detectar las bibliotecas de Steam: {error}"
 
 #: src/ui/app.rs
-msgid "Choose the Steam folder that contains config and userdata."
-msgstr "Elegí la carpeta de Steam que contiene config y userdata."
+msgid "Choose the Steam folder that contains config and userdata, or its library with Proton 10.0."
+msgstr "Elegí la carpeta de Steam que contiene config y userdata o la biblioteca de Steam con Proton 10.0."
 
 #: src/ui/app.rs
 #, rust-format

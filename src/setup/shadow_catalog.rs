@@ -145,6 +145,45 @@ pub const PRESETS: &[ModPreset] = &[
     },
 ];
 
+/// Match the metadata published with each mod, independent of the folder
+/// name the player chose. Some archives omit the GameBanana ID or ModID.
+pub(super) fn identify(ini: &str) -> Option<&'static ModEntry> {
+    let value = |key: &str| {
+        ini.trim_start_matches('\u{feff}').lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim().eq_ignore_ascii_case(key))
+                .then(|| value.trim())
+                .filter(|s| !s.is_empty())
+        })
+    };
+    let name = value("Name")?;
+    let id = value("ModID");
+    let item = value("GameBananaItemId").and_then(|s| s.parse::<u32>().ok());
+    RECOMMENDED_MODS.iter().find(|entry| {
+        if let Some(item) = item {
+            return matches!(entry.source, ModSource::GameBananaItem {item_id, ..}
+                | ModSource::GameBananaVariant {item_id, ..} if item_id == item);
+        }
+        let (mod_id, title) = match entry.slug {
+            "shadow-reloaded" => ("shthr.reloaded", entry.name),
+            "ui-fixes" => ("shthr.UIFixes", entry.name),
+            "model-fixes" => ("shthr.ModelFixes", entry.name),
+            "a-rank-stars-fix" => ("shthr.ARankStarFix", "A Rank Star Fix"),
+            "adventure-camera" => (
+                "custom.shadowrecomp.adventurecamera",
+                "Adventure Framing - Physical Camera",
+            ),
+            "shadow-retranslated" => (
+                "shthr.ShadowTheHedgehogRetranslated(Recompport)",
+                "Shadow The Hedgehog Retranslated (Recomp port)",
+            ),
+            "higher-res-textures" => ("", "High-Res"),
+            _ => ("", entry.name),
+        };
+        id.is_some_and(|s| mod_id.eq_ignore_ascii_case(s)) || name.eq_ignore_ascii_case(title)
+    })
+}
+
 /// Reloaded includes the model fixes and replaces HUD, stage select, camera
 /// and English text files that the other four mods would also replace.
 pub fn conflicts(left: &ModEntry, right: &ModEntry) -> bool {
@@ -201,6 +240,59 @@ pub fn for_display(entry: &ModEntry, width: u32, height: u32) -> &ModEntry {
 mod tests {
     use super::*;
     crate::recommended_mods_tests!(9);
+
+    #[test]
+    fn metadata_matches_the_nine_archives_and_manual_folder_renames() {
+        let samples = [
+            ("Name=Shadow Reloaded", "shadow-reloaded"),
+            ("Name=UI Fixes", "ui-fixes"),
+            ("Name=Model Fixes", "model-fixes"),
+            (
+                "Name=SFX Overhaul\r\nGameBananaItemId=753099",
+                "sfx-overhaul",
+            ),
+            ("Name=High-Res", "higher-res-textures"),
+            (
+                "Name=16x10 Remastered Flashbacks\nGameBananaItemId=747389",
+                "remastered-flashbacks",
+            ),
+            ("Name=A Rank Star Fix", "a-rank-stars-fix"),
+            (
+                "Name=Adventure Framing - Physical Camera",
+                "adventure-camera",
+            ),
+            (
+                "Name=Shadow The Hedgehog Retranslated (Recomp port)",
+                "shadow-retranslated",
+            ),
+            (
+                "\u{feff}nAmE = Shadow Reloaded\r\nVersion=1.2",
+                "shadow-reloaded",
+            ),
+            ("[Mod]\nName=Custom\nmodid=shthr.UIFixes", "ui-fixes"),
+            ("Name=Custom\nModID=shthr.ModelFixes", "model-fixes"),
+            ("Name=Custom\nModID=shthr.ARankStarFix", "a-rank-stars-fix"),
+            (
+                "Name=Custom\nModID=custom.shadowrecomp.adventurecamera",
+                "adventure-camera",
+            ),
+            (
+                "Name=Custom\nModID=shthr.ShadowTheHedgehogRetranslated(Recompport)",
+                "shadow-retranslated",
+            ),
+        ];
+        for (ini, slug) in samples {
+            assert_eq!(identify(ini).map(|entry| entry.slug), Some(slug), "{ini}");
+        }
+        for ini in [
+            "Name=Shadow Reloaded\nGameBananaItemId=42",
+            "ModID=shthr.reloaded",
+            "Name=Personal\nModID=  ",
+            "Name=Personal\nGameBananaItemId=no",
+        ] {
+            assert!(identify(ini).is_none(), "{ini}");
+        }
+    }
 
     #[test]
     fn aspect_ratios_use_matching_archives() {

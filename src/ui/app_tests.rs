@@ -1333,11 +1333,30 @@ fn shadow_folder_picker_ignores_setup_shortcuts_even_with_a_ready_client() -> an
     run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
     let (_answer, receiver) = std::sync::mpsc::channel();
     let app = view.state_mut();
+    app.pad_presses
+        .extend([PadButton::Action, PadButton::Start]);
+    app.handle_pad_presses();
+    app.handle_setup_events();
+    assert!(app.granting.is_some());
+    assert_eq!(
+        app.setup.as_mut().expect("setup").pad_next_label(),
+        Some("Continue")
+    );
     app.granting = Some((FolderRequest::ShadowSteam, receiver));
+    let (pad, rx) = std::sync::mpsc::channel();
+    app.set_gamepad(Gamepad::fake(rx, true));
+    pad.send(PadButton::Confirm)?;
+    pad.send(PadButton::Start)?;
+    let mut input = egui::RawInput::default();
+    app.feed_gamepad(&mut input);
+    assert!(input.events.is_empty());
+    assert!(app.pad_presses.is_empty());
     app.pad_presses.extend([PadButton::Start, PadButton::Start]);
     app.handle_pad_presses();
     assert!(app.pad_presses.is_empty());
-    let setup = app.setup.as_mut().expect("setup");
+    view.key_press(egui::Key::Escape);
+    view.run_steps(2);
+    let setup = view.state_mut().setup.as_mut().expect("setup");
     assert_eq!(setup.pad_next_label(), Some("Continue"));
     assert!(!setup.busy());
     Ok(())
@@ -1405,5 +1424,183 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
             .as_ref()
             .is_some_and(|(text, error)| *error && text.contains("Selected Steam"))
     );
+    Ok(())
+}
+
+#[test]
+fn shadow_folder_picker_can_grant_a_listed_proton_library_without_sonic() -> anyhow::Result<()> {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = Fixture::new(&[]);
+    let game = fixture.library.join("My Shadow");
+    let steam = fixture.library.join("Steam");
+    let portal = fixture.library.join("doc/abc123/Library");
+    let unlisted = fixture.library.join("Unlisted");
+    fs::create_dir_all(&game)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    for dir in ["config", "userdata/42", "steamapps"] {
+        fs::create_dir_all(steam.join(dir))?;
+    }
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let host = fixture.library.join("unavailable/Library");
+    fs::write(
+        steam.join("steamapps/libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "1" {{ "path" "{}" }} }}"#,
+            host.display()
+        ),
+    )?;
+    for root in [&unlisted, &portal] {
+        let bin = root.join("steamapps/common/Proton 10.0/files/bin");
+        fs::create_dir_all(&bin)?;
+        fs::write(bin.join("wine64"), "fake")?;
+    }
+    rustix::fs::setxattr(
+        &portal,
+        "user.document-portal.host-path",
+        host.as_os_str().as_bytes(),
+        rustix::fs::XattrFlags::empty(),
+    )?;
+    let mut services = fixture.services();
+    services.setup.steam_config_status = crate::setup::common::steam_config_status_in;
+    let mut view = harness(AdventureModsApp::new(services, Some(fixture.settings())));
+    run_until(&mut view, "scan", scanned);
+    press(&mut view, "Shadow Recompiled");
+    *fixture.folder.borrow_mut() = Some(game);
+    press(&mut view, "Choose Folder");
+    run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
+    for path in [&steam, &unlisted, &portal] {
+        *fixture.folder.borrow_mut() = Some(path.clone());
+        press(&mut view, "Choose Steam Folder");
+        run_until(&mut view, "grant", |app| app.granting.is_none());
+        let next = view
+            .state_mut()
+            .setup
+            .as_mut()
+            .expect("setup")
+            .pad_next_label();
+        assert_eq!(
+            next,
+            if path == &portal {
+                Some("Continue")
+            } else {
+                Some("Check Again")
+            }
+        );
+    }
+    assert!(!view.state().extra_library_paths.contains(&unlisted));
+    assert!(view.state().extra_library_paths.contains(&portal));
+    assert_eq!(
+        fixture.settings().string(shadow::STEAM_FOLDER),
+        steam.to_str()
+    );
+    press(&mut view, "Continue");
+    assert_eq!(
+        view.state_mut()
+            .setup
+            .as_mut()
+            .expect("setup")
+            .pad_next_label(),
+        Some("Install")
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_controls_are_named_and_fit_at_maximum_zoom_in_all_languages() -> anyhow::Result<()> {
+    fn check(view: &Harness<'_, AdventureModsApp>, labels: &[&'static str]) {
+        let screen = view.ctx.content_rect();
+        let mut seen = Vec::new();
+        for label in labels {
+            let translated = crate::i18n::translate(label);
+            let node = view.get_by_label(translated);
+            let rect = node.rect();
+            assert!(
+                rect.width() >= 48.0 && rect.height() >= 48.0,
+                "{translated} {rect:?}"
+            );
+            assert!(
+                screen.contains_rect(rect),
+                "{translated} {rect:?} outside {screen:?}"
+            );
+            assert!(
+                seen.iter().all(|other| !rect.intersects(*other)),
+                "{translated} {rect:?} overlaps {seen:?}"
+            );
+            seen.push(rect);
+        }
+    }
+    for code in ["de", "es", "fr", "it", "ja"] {
+        let _lang = crate::i18n::use_language(code);
+        let fixture = Fixture::new(&[]);
+        let game = fixture.library.join("ShadowRecomp");
+        std::fs::create_dir_all(&game)?;
+        std::fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+        std::fs::write(game.join("proton-ready"), "")?;
+        let mut app = fixture.app();
+        app.window.saved = true;
+        let size = Vec2::new(2176.0, 1632.0);
+        let mut view = harness_on_monitor(app, size, size);
+        for _ in 0..4 {
+            step_window(&mut view, size);
+        }
+        run_until(&mut view, "scan", scanned);
+        assert_eq!(view.ctx.zoom_factor(), MAX_ZOOM);
+        press(&mut view, "Shadow Recompiled");
+        check(
+            &view,
+            &[
+                "Choose Folder",
+                "Choose Flatpak Folder",
+                "Get Shadow Recompiled",
+            ],
+        );
+        *fixture.folder.borrow_mut() = Some(game);
+        press(&mut view, tr!("Choose Folder"));
+        run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
+        check(&view, &["Choose Steam Folder", "Continue"]);
+        press(&mut view, tr!("Continue"));
+        check(&view, &["Install"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn shadow_rejects_a_late_proton_grant_and_a_stale_steam_client() -> anyhow::Result<()> {
+    use std::fs;
+    let fixture = Fixture::new(&[]);
+    let steam = fixture.library.join("Steam");
+    let extra = fixture.library.join("Extra");
+    let bin = extra.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "wine")?;
+    let mut settings = fixture.settings();
+    settings.set(
+        shadow::STEAM_FOLDER,
+        Value::String(steam.display().to_string()),
+    );
+    let mut app = AdventureModsApp::new(fixture.services(), Some(settings));
+    for dir in ["steamapps", "userdata/21", "config"] {
+        fs::create_dir_all(steam.join(dir))?;
+    }
+    fs::write(
+        steam.join("steamapps/libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "1" {{ "path" "{}" }} }}"#,
+            extra.display()
+        ),
+    )?;
+    assert!(app.proton_library(&extra).is_none());
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    assert_eq!(app.proton_library(&extra), Some((steam, extra.clone())));
+    app.folder_chosen(&FolderRequest::ShadowSteam, Some(extra.clone()));
+    assert!(!app.extra_library_paths.contains(&extra));
+    assert!(app.status.as_ref().is_some_and(|(_, err)| *err));
     Ok(())
 }

@@ -279,6 +279,38 @@ impl AdventureModsApp {
         self.granting = Some((FolderRequest::Steam(expected), answer));
     }
 
+    /// A second grant can be for Proton on another disk. Keep the selected
+    /// Steam client and its account separate from that library.
+    fn proton_library(&self, folder: &Path) -> Option<(PathBuf, PathBuf)> {
+        let chosen = self
+            .setup
+            .as_ref()
+            .and_then(SetupFlow::steam_root)
+            .or_else(|| {
+                self.settings
+                    .as_ref()?
+                    .string(shadow::STEAM_FOLDER)
+                    .map(Path::new)
+            });
+        let roots = match chosen {
+            Some(root) => vec![root.to_path_buf()],
+            None => crate::steam::library::steam_roots(),
+        };
+        let mut clients = std::collections::BTreeMap::new();
+        for root in roots {
+            if shadow::is_client(&root)
+                && let Some(path) = crate::external::proton::granted_proton_library(&root, folder)
+            {
+                clients.insert(shadow::host_path(&root), (root, path));
+            }
+        }
+        if clients.len() == 1 {
+            clients.pop_first().map(|(_, pair)| pair)
+        } else {
+            None
+        }
+    }
+
     fn folder_chosen(&mut self, request: &FolderRequest, folder: Option<PathBuf>) {
         let Some(folder) = folder else {
             tracing::info!("Library access dialog cancelled or failed");
@@ -286,10 +318,17 @@ impl AdventureModsApp {
         };
         if let FolderRequest::ShadowSteam = request {
             if !shadow::is_client(&folder) {
-                self.show_status(
-                    tr!("Choose the Steam folder that contains config and userdata."),
-                    true,
-                );
+                if let Some((root, library)) = self.proton_library(&folder)
+                    && let Some(setup) = &mut self.setup
+                {
+                    setup.grant_proton_library(root, library.clone());
+                    self.library_access_granted(library);
+                } else {
+                    self.show_status(
+                        tr!("Choose the Steam folder that contains config and userdata, or its library with Proton 10.0."),
+                        true,
+                    );
+                }
                 return;
             }
             if let Some(settings) = &mut self.settings {

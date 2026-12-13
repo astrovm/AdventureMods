@@ -2834,7 +2834,7 @@ fn shadow_rechecks_the_destination_when_a_prefetch_finishes() -> Result<()> {
     use std::os::unix::fs::symlink;
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
-    let (base, _) = serve(|_| Reply::ok("Name=Download"));
+    let (base, _) = serve(|_| Reply::ok("Name=Shadow Reloaded"));
     let url: &'static str = Box::leak(format!("{base}/reloaded.7z").into_boxed_str());
     let mut entry = update_test_mod(url);
     entry.slug = "shadow-reloaded";
@@ -2874,7 +2874,7 @@ fn shadow_rechecks_the_destination_when_a_prefetch_finishes() -> Result<()> {
     assert!(!dest.join(MOD_SOURCE_FILE).exists());
     fs::rename(&dest, &mine)?;
     install_mod(&game, &entry, None)?;
-    assert_eq!(fs::read(dest.join("mod.ini"))?, b"Name=Download");
+    assert_eq!(fs::read(dest.join("mod.ini"))?, b"Name=Shadow Reloaded");
     assert_eq!(ModSourceRecord::read(&dest).expect("mod source").url, url);
     set_var(archive_tool, old_tool);
     set_var(cache, old_cache);
@@ -2993,5 +2993,194 @@ fn shadow_source_record_from_another_mod_is_not_proof_of_ownership() -> Result<(
     fs::write(&marker, "url=https://gb.test/mod\n")?;
     assert!(!can_manage_shadow_mod(&mods, "reloaded"));
     assert_eq!(fs::read(dest.join("mod.ini"))?, b"Name=Personal");
+    Ok(())
+}
+
+/// Use the real download cache and installer, with a script standing in for
+/// the extractor. Each call has a different archive URL, just like an update.
+fn shadow_archive(game: &Path, url: &'static str, extract: &str) -> Result<()> {
+    use crate::test_env::set_var;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = crate::test_env::lock();
+    let cache = tempfile::tempdir()?;
+    let program = cache.path().join("unpack");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\nset -eu\ncd \"${{3#-o}}\"\n{extract}\n"),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let old_tool = std::env::var_os("ADVENTURE_MODS_7ZZ");
+    let old_cache = std::env::var_os("ADVENTURE_MODS_CACHE_DIR");
+    set_var("ADVENTURE_MODS_7ZZ", Some(&program));
+    set_var("ADVENTURE_MODS_CACHE_DIR", Some(cache.path()));
+    fs::create_dir_all(download_cache_dir())?;
+    let archive = cached_archive_path(url);
+    fs::write(&archive, "archive")?;
+    let entry = ModEntry {
+        slug: "shadow-reloaded",
+        name: "Shadow Reloaded",
+        dir_name: Some("reloaded"),
+        ..update_test_mod(url)
+    };
+    let result = install_mod_with_progress(game, &entry, None);
+    set_var("ADVENTURE_MODS_7ZZ", old_tool);
+    set_var("ADVENTURE_MODS_CACHE_DIR", old_cache);
+    result
+}
+
+const SHADOW_OLD: &str = "http://127.0.0.1:1/old";
+const SHADOW_NEW: &str = "http://127.0.0.1:1/new";
+const SHADOW_FILES: &str =
+    "echo 'Name=Shadow Reloaded' > mod.ini; echo old > retired.bin; echo old > config.ini";
+
+#[test]
+fn shadow_update_keeps_saves_settings_and_new_user_files() -> Result<()> {
+    use std::fs;
+    let game = tempfile::tempdir()?;
+    let dest = game.path().join("mods/reloaded");
+    shadow_archive(game.path(), SHADOW_OLD, SHADOW_FILES)?;
+    fs::create_dir_all(dest.join("save"))?;
+    fs::create_dir_all(dest.join("screenshots"))?;
+    fs::write(dest.join("save/progress.bin"), "my progress")?;
+    fs::write(dest.join("screenshots/photo.png"), "my photo")?;
+    fs::rename(dest.join("config.ini"), dest.join("Config.ini"))?;
+    fs::write(dest.join("Config.ini"), "[Save]\nSlot=2")?;
+    shadow_archive(
+        game.path(),
+        SHADOW_NEW,
+        "mkdir -p new/save; echo 'Name=Shadow Reloaded' > new/mod.ini; echo new > new/config.ini; echo shipped > new/save/progress.bin; echo new > new/new.bin",
+    )?;
+    assert_eq!(fs::read(dest.join("save/progress.bin"))?, b"my progress");
+    assert_eq!(fs::read(dest.join("screenshots/photo.png"))?, b"my photo");
+    assert_eq!(fs::read(dest.join("Config.ini"))?, b"[Save]\nSlot=2");
+    assert!(!dest.join("config.ini").exists());
+    assert!(!dest.join("retired.bin").exists());
+    assert_eq!(fs::read(dest.join("new.bin"))?, b"new\n");
+    assert_eq!(
+        ModSourceRecord::read(&dest).context("source")?.url,
+        SHADOW_NEW
+    );
+    Ok(())
+}
+
+#[test]
+fn shadow_bad_archive_does_not_replace_a_working_installation() -> Result<()> {
+    use std::fs;
+    let game = tempfile::tempdir()?;
+    let dest = game.path().join("mods/reloaded");
+    shadow_archive(game.path(), SHADOW_OLD, SHADOW_FILES)?;
+    for invalid in [
+        "echo info > README.txt",
+        "echo 'Name=  ' > mod.ini",
+        "echo 'Name=Model Fixes' > mod.ini",
+        "echo 'Name=Shadow Reloaded' > mod.ini; mkdir config.ini",
+        "echo 'Name=Shadow Reloaded' > mod.ini; touch .adventure-mods-files",
+        "echo 'Name=Shadow Reloaded' > mod.ini; touch .adventure-mods-source",
+        "echo 'Name=Shadow Reloaded' > mod.ini; ln -s mod.ini config.ini",
+        "echo 'Name=Shadow Reloaded' > mod.ini; mkdir duplicate; cp mod.ini duplicate/mod.ini",
+    ] {
+        assert!(
+            shadow_archive(game.path(), SHADOW_NEW, invalid).is_err(),
+            "{invalid}"
+        );
+        assert_eq!(fs::read(dest.join("retired.bin"))?, b"old\n");
+        assert_eq!(fs::read(dest.join("config.ini"))?, b"old\n");
+        assert_eq!(
+            ModSourceRecord::read(&dest).context("source")?.url,
+            SHADOW_OLD
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shadow_update_stops_if_the_existing_settings_cannot_be_read() -> Result<()> {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let game = tempfile::tempdir()?;
+    let dest = game.path().join("mods/reloaded");
+    shadow_archive(game.path(), SHADOW_OLD, SHADOW_FILES)?;
+    let config = dest.join("config.ini");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o000))?;
+    let outcome = shadow_archive(
+        game.path(),
+        SHADOW_NEW,
+        "echo 'Name=Shadow Reloaded' > mod.ini",
+    );
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+    assert!(outcome.is_err());
+    assert_eq!(fs::read(&config)?, b"old\n");
+    assert_eq!(
+        ModSourceRecord::read(&dest).context("source")?.url,
+        SHADOW_OLD
+    );
+    shadow_archive(
+        game.path(),
+        SHADOW_NEW,
+        "echo 'Name=Shadow Reloaded' > mod.ini",
+    )?;
+    assert_eq!(fs::read(&config)?, b"old\n");
+    Ok(())
+}
+
+#[test]
+fn shadow_manual_conflicts_block_only_an_incompatible_active_selection() -> Result<()> {
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path();
+    let profiles = game.join("mods/.modloader/profiles");
+    let manual = game.join("mods/My Reloaded");
+    fs::create_dir_all(&profiles)?;
+    fs::create_dir(&manual)?;
+    let profile = profiles.join("Default.json");
+    let active = br#"{"EnabledMods":["My Reloaded"]}"#;
+    let ini = manual.join("mod.ini");
+    let reloaded = &shadow_catalog::RECOMMENDED_MODS[0];
+    let ui = &shadow_catalog::RECOMMENDED_MODS[1];
+    fs::write(&profile, active)?;
+    for content in [
+        "Name=Shadow Reloaded",
+        "name=Renamed\nmodid=shthr.reloaded",
+        "Name=Different\nGameBananaItemId=741459",
+    ] {
+        fs::write(&ini, content)?;
+        let error = check_shadow_mods(game, &[ui]).expect_err("manual Reloaded");
+        assert!(error.to_string().contains("My Reloaded"), "{error}");
+        assert!(error.to_string().contains("UI Fixes"), "{error}");
+        assert_eq!(fs::read(&profile)?, active);
+        assert_eq!(fs::read_to_string(&ini)?, content);
+        check_shadow_mods(game, &[])?;
+    }
+    fs::write(&ini, "Name=Personal")?;
+    check_shadow_mods(game, &[ui])?;
+    fs::write(&ini, "Name=UI Fixes")?;
+    assert!(check_shadow_mods(game, &[reloaded]).is_err());
+    fs::write(&profile, r#"{"ModsList":["My Reloaded"]}"#)?;
+    check_shadow_mods(game, &[reloaded])?;
+    Ok(())
+}
+
+#[test]
+fn shadow_update_respects_added_files_and_an_earlier_install_without_a_manifest() -> Result<()> {
+    use std::fs;
+    let game = tempfile::tempdir()?;
+    let dest = game.path().join("mods/reloaded");
+    shadow_archive(game.path(), SHADOW_OLD, SHADOW_FILES)?;
+    fs::create_dir_all(dest.join("SAVES"))?;
+    fs::write(dest.join("SAVES/slot2"), "slot two")?;
+    fs::write(dest.join("local.txt"), "user")?;
+    let new_mod = "echo 'Name=Shadow Reloaded' > mod.ini; echo new > local.txt";
+    assert!(shadow_archive(game.path(), SHADOW_NEW, new_mod).is_err());
+    assert_eq!(fs::read(dest.join("local.txt"))?, b"user");
+    fs::remove_file(dest.join(".adventure-mods-files"))?;
+    shadow_archive(
+        game.path(),
+        SHADOW_NEW,
+        "echo 'Name=Shadow Reloaded' > mod.ini; mkdir SAVES; echo empty > SAVES/slot2",
+    )?;
+    assert_eq!(fs::read(dest.join("SAVES/slot2"))?, b"slot two");
+    assert_eq!(fs::read(dest.join("local.txt"))?, b"user");
+    assert_eq!(fs::read(dest.join("config.ini"))?, b"old\n");
     Ok(())
 }

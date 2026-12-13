@@ -91,7 +91,10 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
         .extract_root
         .join("deck/Remastered Flashbacks 16x10");
     fs::create_dir_all(&flashbacks)?;
-    fs::write(flashbacks.join("mod.ini"), "Name=Flashbacks\nVersion=1.0\n")?;
+    fs::write(
+        flashbacks.join("mod.ini"),
+        "Name=16x10 Remastered Flashbacks\nGameBananaItemId=747389\nVersion=1.0\n",
+    )?;
     fs::write(flashbacks.join("image.txd"), "16x10")?;
     let ok = |body| Response::Ok {
         content_type: "application/octet-stream",
@@ -337,5 +340,51 @@ fn shadow_unrecorded_executables_are_never_registered_on_a_failed_download() -> 
     );
     assert_eq!(fs::read(&manager)?, b"other file");
     assert!(!steam.join("userdata/21/config/shortcuts.vdf").exists());
+    Ok(())
+}
+
+#[test]
+fn shadow_cli_needs_explicit_confirmation_for_unverified_flatpak_steam_access() -> anyhow::Result<()>
+{
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let game = home.join("Games/ShadowRecomp");
+    let steam = home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+    dummy_steam(&steam)?;
+    fs::create_dir_all(&game)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let mut cmd = cli(home);
+    cmd.args([
+        "setup", "--game", "shadow", "--width", "1280", "--height", "800", "--mods", "none",
+    ])
+    .env("PATH", home)
+    .env(
+        "ADVENTURE_MODS_URL_DOTNET_RELEASES_8",
+        "http://127.0.0.1:1/no",
+    )
+    .env(
+        "ADVENTURE_MODS_URL_DOTNET_RELEASES_10",
+        "http://127.0.0.1:1/no",
+    )
+    .env(
+        "ADVENTURE_MODS_URL_DOTNET_RUNTIME_8",
+        "http://127.0.0.1:1/no",
+    );
+    let refused = cmd.output()?;
+    let error = String::from_utf8(refused.stderr)?;
+    assert!(
+        !refused.status.success() && error.contains("--steam-access-confirmed"),
+        "{error}"
+    );
+    assert!(String::from_utf8(refused.stdout)?.contains("Flatseal"));
+    assert!(!steam.join("steamapps/compatdata").exists());
+    let accepted = cmd.arg("--steam-access-confirmed").output()?;
+    assert!(!accepted.status.success());
+    assert!(
+        steam.join("steamapps/compatdata").exists(),
+        "{}",
+        String::from_utf8(accepted.stderr)?
+    );
     Ok(())
 }

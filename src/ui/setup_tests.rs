@@ -1911,6 +1911,7 @@ fn controller_start_does_not_install_behind_an_open_preset_picker() {
     press(&mut view, "Preset");
     assert!(view.state().flow.has_dialog());
     act(&mut view, |flow| flow.handle_pad(PadButton::Start));
+    act(&mut view, SetupFlow::on_next);
     assert_eq!(step_id(view.state()), StepId::SelectMods);
     assert!(!view.state().flow.busy());
     press(&mut view, "Original Enhanced");
@@ -1957,10 +1958,17 @@ fn shadow_sandbox_prompts_for_the_exact_steam_grant_before_setup() -> anyhow::Re
     let mut tasks = work();
     tasks.steam_config_status = common::steam_config_status_in;
     let mut setup = flow(GameKind::Shadow, game.path(), tasks);
+    fs::create_dir_all(steam.join("logs"))?;
+    let log = fs::File::create(steam.join("logs/connection_log.txt"))?;
+    log.lock_shared()?;
     setup.recheck_steam(steam);
+    assert_eq!(setup.pad_next_label(), Some("Check Again"));
     let _lock = crate::test_env::lock();
     let previous = std::env::var_os("PATH");
     set_var("PATH", Some(game.path()));
+    drop(log);
+    setup.on_next();
+    assert_eq!(setup.step().map(|s| s.id), Some(StepId::SteamConfig));
     let label = setup.pad_next_label();
     let message = setup.steam_status().message.clone();
     let mut view = harness(setup);
