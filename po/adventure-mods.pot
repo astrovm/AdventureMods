@@ -82,11 +82,11 @@ msgid "Setup complete!"
 msgstr ""
 
 #: src/cli.rs
-msgid "Did you grant Steam access to the game folder?"
+msgid "Has Steam exited, and can it access the game folder?"
 msgstr ""
 
 #: src/cli.rs
-msgid "After granting access, run setup again with --steam-access-confirmed."
+msgid "After checking Steam, run setup again with --steam-access-confirmed."
 msgstr ""
 
 #: src/cli.rs
@@ -852,6 +852,14 @@ msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr ""
 
 #: src/setup/shadow_profile.rs
+msgid "Multiple profiles match after the move. Restore the selection in the original game folder first."
+msgstr ""
+
+#: src/setup/shadow_profile.rs
+msgid "Cannot identify the moved profile. Restore it in the original game folder before moving it again."
+msgstr ""
+
+#: src/setup/shadow_profile.rs
 #, rust-format
 msgid "Disable {manual} in SA Mod Manager before installing {selected}."
 msgstr ""
@@ -942,6 +950,14 @@ msgid "Start {game} from Steam. The mod manager opens first, so you can turn mod
 msgstr ""
 
 #: src/steam/shadow.rs
+msgid "Adventure Mods cannot check whether Steam is running. Exit Steam completely before you confirm."
+msgstr ""
+
+#: src/steam/shadow.rs
+msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
+msgstr ""
+
+#: src/steam/shadow.rs
 #, rust-format
 msgid "In Flatseal, give Steam read and write access to {path}."
 msgstr ""
@@ -961,10 +977,6 @@ msgstr ""
 
 #: src/steam/shadow.rs
 msgid "Install Proton 10.0 from Tools and exit Steam. If Proton is on another drive, use Choose Steam Folder to select that library."
-msgstr ""
-
-#: src/steam/shadow.rs
-msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
 msgstr ""
 
 #: src/steam/shadow.rs

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::{config, shadow_catalog};
 use crate::steam::library;
-use crate::trf;
+use crate::{tr, trf};
 
 const MANAGER: &str = "Profiles.json";
 const NATIVE: &str = "profiles.json";
@@ -98,9 +98,12 @@ impl ProfileId {
 #[derive(Deserialize, Serialize)]
 struct Original {
     file: ProfileId,
-    // A copy to another drive changes every inode. Never fall back to
-    // matching a filename alone, even if the whole directory moved.
-    applied: Option<Vec<String>>,
+    // An interruption can leave either side of the atomic exchange live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_file: Option<ProfileId>,
+    // A copy to another drive changes every inode. Compare the whole profile,
+    // including non-catalog settings. Names and presets alone are reusable.
+    applied: Option<Value>,
     mods: Mods,
     catalog: BTreeSet<String>,
 }
@@ -133,6 +136,26 @@ struct Backup {
     index: IndexCase,
 }
 
+fn copied_profile(dir: &Path, saved: &Original, index: &Index) -> Result<String> {
+    let mut matched = None;
+    for entry in &index.profiles_list {
+        let path = profile_path(dir, &entry.filename)?;
+        let Some(bytes) = read_file(&path)? else {
+            continue;
+        };
+        if saved.applied.as_ref() == Some(&serde_json::from_slice::<Value>(&bytes)?) {
+            let message = tr!(
+                "Multiple profiles match after the move. Restore the selection in the original game folder first."
+            );
+            ensure!(matched.is_none(), "{message}");
+            matched = Some(entry.filename.clone());
+        }
+    }
+    matched.context(tr!(
+        "Cannot identify the moved profile. Restore it in the original game folder before moving it again."
+    ))
+}
+
 fn parse_backup(dir: &Path, bytes: &[u8]) -> Result<Backup> {
     let mut backup: Backup =
         serde_json::from_slice(bytes).context("Invalid Shadow activation backup")?;
@@ -158,45 +181,43 @@ fn parse_backup(dir: &Path, bytes: &[u8]) -> Result<Backup> {
         .directory
         .replace(here)
         .is_some_and(|old| old != here);
+    let (_, data) = read_index(dir)?;
+    let index: Index = serde_json::from_slice(data.as_deref().unwrap_or(DEFAULT_INDEX))?;
     let mut resolved = BTreeMap::new();
     for (filename, mut saved) in backup.profiles {
         let path = profile_path(dir, &filename)?;
         for name in &saved.catalog {
             validate_catalog_entry(name)?;
         }
-        let current = if let Some(name) = files.remove(&saved.file) {
-            name
+        let current = if moved {
+            copied_profile(dir, &saved, &index)?
+        } else if let Some(name) = files
+            .get(&saved.file)
+            .or_else(|| saved.previous_file.and_then(|id| files.get(&id)))
+        {
+            name.clone()
         } else {
-            let (_, data) = read_index(dir)?;
-            let index: Index = serde_json::from_slice(data.as_deref().unwrap_or(DEFAULT_INDEX))?;
-            let listed = index
-                .profiles_list
-                .iter()
-                .any(|entry| entry.filename == filename);
-            let Some(bytes) = read_file(&path)? else {
-                // Deleting a profile in the manager removes its entry too.
-                ensure!(!listed, "Managed Shadow profile is missing");
-                continue;
-            };
-            let profile: Profile = serde_json::from_slice(&bytes)?;
-            let active: Vec<_> = profile
-                .mods
-                .enabled_mods
-                .into_iter()
-                .filter(|name| saved.catalog.contains(name))
-                .collect();
             ensure!(
-                moved && listed && saved.applied.as_ref() == Some(&active),
+                read_file(&path)?.is_none(),
                 "Managed Shadow profile was replaced"
             );
-            saved.file = ProfileId::from_file(&path.metadata()?);
-            filename
+            // A deletion in the manager also removes the index entry. A
+            // first installation interrupted before file creation has no index.
+            ensure!(
+                data.is_none()
+                    || !index
+                        .profiles_list
+                        .iter()
+                        .any(|entry| entry.filename == filename),
+                "Managed Shadow profile is missing"
+            );
+            continue;
         };
         let path = profile_path(dir, &current)?;
-        ensure!(
-            path.symlink_metadata()?.nlink() == 1,
-            "Linked Shadow profile"
-        );
+        let metadata = path.symlink_metadata()?;
+        ensure!(metadata.nlink() == 1, "Linked Shadow profile");
+        saved.file = ProfileId::from_file(&metadata);
+        saved.previous_file = None;
         ensure!(
             resolved.insert(current, saved).is_none(),
             "Ambiguous Shadow profile"
@@ -322,6 +343,37 @@ struct Edit {
     path: PathBuf,
     before: Option<Vec<u8>>,
     after: Option<Vec<u8>>,
+}
+
+/// Prepare all identities before publishing the recovery record. The same
+/// rule applies when restoring several profiles in one operation.
+fn prepare_change(
+    saved: &mut Original,
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    profile: &Profile,
+    tmp: tempfile::NamedTempFile,
+) -> Result<Option<(Edit, tempfile::NamedTempFile)>> {
+    let after = Some(serde_json::to_vec_pretty(profile)?);
+    saved.applied = Some(serde_json::to_value(profile)?);
+    let current = match &before {
+        Some(_) => Some(ProfileId::from_file(&path.symlink_metadata()?)),
+        None => None,
+    };
+    if before == after {
+        saved.file = current.context("Missing Shadow profile")?;
+        return Ok(None);
+    }
+    saved.file = ProfileId::from_file(&tmp.as_file().metadata()?);
+    saved.previous_file = current;
+    Ok(Some((
+        Edit {
+            path,
+            before,
+            after,
+        },
+        tmp,
+    )))
 }
 
 impl Edit {
@@ -480,7 +532,7 @@ fn check_manual_mods(game: &Path, enabled: &[String], selected: &[&str]) -> Resu
             entry
                 .dir_name
                 .is_some_and(|folder| selected.contains(&folder))
-                && shadow_catalog::conflicts(manual, entry)
+                && (manual.slug == entry.slug || shadow_catalog::conflicts(manual, entry))
         }) {
             let message = trf!(
                 "Disable {manual} in SA Mod Manager before installing {selected}.",
@@ -546,6 +598,7 @@ fn update(game: &Path, handle: &File, selected: &[&str], catalog: Option<&[&str]
         .entry(entry.filename.clone())
         .or_insert_with(|| Original {
             file: identity,
+            previous_file: None,
             applied: None,
             mods: profile.mods.clone(),
             catalog: BTreeSet::new(),
@@ -557,27 +610,11 @@ fn update(game: &Path, handle: &File, selected: &[&str], catalog: Option<&[&str]
         .catalog
         .retain(|name| super::common::can_manage_shadow_mod(&game.join("mods"), name));
     original.edit(&mut profile.mods, Some(selected));
-    original.applied = Some(selected.iter().map(|name| name.to_string()).collect());
-
-    let after = Some(serde_json::to_vec_pretty(&profile)?);
-    let changed = previous != after;
-    original.file = if changed {
-        identity
-    } else {
-        ProfileId::from_file(&path.symlink_metadata()?)
-    };
-
+    let change = prepare_change(original, path, previous, &profile, tmp)?;
     Edits::run(|edits| {
         edits.write(backup_path, recorded, &backup)?;
-        if changed {
-            edits.commit(
-                Edit {
-                    path,
-                    before: previous,
-                    after,
-                },
-                Some(tmp),
-            )?;
+        if let Some((change, tmp)) = change {
+            edits.commit(change, Some(tmp))?;
         }
         edits.activate_index(&dir, (case, data))
     })
@@ -594,32 +631,45 @@ pub fn restore(game: &Path) -> Result<bool> {
     let Some(bytes) = read_file(&backup_path)? else {
         return Ok(false);
     };
-    let backup = parse_backup(&dir, &bytes)?;
+    let mut backup = parse_backup(&dir, &bytes)?;
     let index = if backup.index == IndexCase::Native {
         None
     } else {
         let (case, data) = read_index(&dir)?;
-        ensure!(case == IndexCase::Native, "Shadow profile index changed");
-        Some(data.context("Managed Shadow profile index is missing")?)
+        if case == backup.index {
+            // Setup was interrupted before it normalized the index.
+            None
+        } else {
+            ensure!(case == IndexCase::Native, "Shadow profile index changed");
+            Some(data.context("Managed Shadow profile index is missing")?)
+        }
     };
     super::common::writable_permissions(&backup_path)?;
     let mut changes = Vec::new();
-    for (name, mut saved) in backup.profiles {
+    for (name, saved) in &mut backup.profiles {
         saved
             .catalog
             .retain(|name| super::common::can_manage_shadow_mod(&game.join("mods"), name));
-        let path = profile_path(&dir, &name)?;
+        let path = profile_path(&dir, name)?;
         let data = read_file(&path)?.context("Managed Shadow profile is missing")?;
         let mut profile: Profile = serde_json::from_slice(&data)?;
         saved.edit(&mut profile.mods, None);
-        super::common::writable_permissions(&path)?;
-        changes.push((path, data, profile));
+        let tmp = super::common::replacement_file(&path)?;
+        if let Some(change) = prepare_change(saved, path, Some(data), &profile, tmp)? {
+            changes.push(change);
+        }
     }
     Edits::run(|edits| {
-        for (path, data, profile) in changes {
-            edits.write(path, Some(data), &profile)?;
+        let mut recorded = bytes;
+        if !changes.is_empty() {
+            let pending = serde_json::to_vec_pretty(&backup)?;
+            edits.set(backup_path.clone(), Some(recorded), Some(pending.clone()))?;
+            recorded = pending;
+            for (change, tmp) in changes {
+                edits.commit(change, Some(tmp))?;
+            }
         }
-        edits.set(backup_path, Some(bytes), None)?;
+        edits.set(backup_path, Some(recorded), None)?;
         if let Some(bytes) = index {
             let manager = dir.join(MANAGER);
             if backup.index == IndexCase::Manager {

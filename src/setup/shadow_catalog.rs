@@ -145,17 +145,33 @@ pub const PRESETS: &[ModPreset] = &[
     },
 ];
 
+fn field<'a>(ini: &'a str, key: &str) -> Option<&'a str> {
+    ini.trim_start_matches('\u{feff}').lines().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim().eq_ignore_ascii_case(key))
+            .then(|| value.trim())
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// The six Flashbacks archives declare their exact aspect ratio in Name.
+/// This works without a network connection and after the mod folder is renamed.
+pub(super) fn matches_archive(entry: &ModEntry, descriptor: &str) -> bool {
+    if identify(descriptor).is_none_or(|found| found.slug != entry.slug) {
+        return false;
+    }
+    match entry.source {
+        ModSource::GameBananaVariant { tag, .. } => field(descriptor, "Name")
+            .and_then(|name| name.split_whitespace().next())
+            .is_some_and(|ratio| ratio.eq_ignore_ascii_case(tag)),
+        _ => true,
+    }
+}
+
 /// Match the metadata published with each mod, independent of the folder
 /// name the player chose. Some archives omit the GameBanana ID or ModID.
 pub(super) fn identify(ini: &str) -> Option<&'static ModEntry> {
-    let value = |key: &str| {
-        ini.trim_start_matches('\u{feff}').lines().find_map(|line| {
-            let (name, value) = line.split_once('=')?;
-            (name.trim().eq_ignore_ascii_case(key))
-                .then(|| value.trim())
-                .filter(|s| !s.is_empty())
-        })
-    };
+    let value = |key: &str| field(ini, key);
     let name = value("Name")?;
     let id = value("ModID");
     let item = value("GameBananaItemId").and_then(|s| s.parse::<u32>().ok());

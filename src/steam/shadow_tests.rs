@@ -330,6 +330,14 @@ fn steam_flatpak_requires_its_own_access_to_the_selected_game() -> Result<()> {
         assert!(new_prompt.to_string().contains("Flatseal"));
         let confirmed = check()?;
         assert_eq!(recheck(&game, Some(&confirmed))?, confirmed);
+        fs::create_dir_all(root.join("logs"))?;
+        let log = root.join("logs/compat_log.txt");
+        fs::write(&log, "log")?;
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o000))?;
+        let both = check()?.access_prompt.expect("both messages");
+        assert!(both.contains("Exit Steam") && both.contains("Flatseal"));
+        assert!(register(&game, confirmed).is_err());
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o600))?;
         crate::test_env::set_var("PATH", old);
         results
     };
@@ -423,5 +431,34 @@ fn blocked_prefix_components_and_wrong_game_reject_an_install_before_download() 
     assert!(folder_hint().contains("contains ShadowRecomp"));
     assert!(setup_message().contains("Proton 10.0"));
     assert!(finish_message().contains("SA Mod Manager"));
+    Ok(())
+}
+
+#[test]
+fn shadow_does_not_assume_steam_is_closed_if_it_cannot_check_the_logs() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, game, steam) = fixture()?;
+    fs::create_dir_all(steam.join("logs"))?;
+    let file = steam.join("logs/connection_log.txt");
+    fs::write(&file, "original")?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000))?;
+    let status = check_setup(&game, std::slice::from_ref(&steam))?;
+    assert!(
+        status
+            .access_prompt
+            .as_deref()
+            .is_some_and(|s| s.contains("Steam"))
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    assert!(check_setup(&game, &[steam])?.access_prompt.is_none());
+    Ok(())
+}
+
+#[test]
+fn shadow_unsupported_steam_log_locks_require_confirmation() -> Result<()> {
+    let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+    assert!(lock_unverified(Err(TryLockError::Error(unsupported)))?);
+    assert!(!lock_unverified(Ok(()))?);
+    assert!(lock_unverified(Err(TryLockError::WouldBlock)).is_err());
     Ok(())
 }

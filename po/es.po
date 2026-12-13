@@ -80,12 +80,12 @@ msgid "Setup complete!"
 msgstr "¡Configuración completa!"
 
 #: src/cli.rs
-msgid "Did you grant Steam access to the game folder?"
-msgstr "¿Le diste a Steam acceso a la carpeta del juego?"
+msgid "Has Steam exited, and can it access the game folder?"
+msgstr "¿Cerraste Steam? ¿Puede acceder a la carpeta del juego?"
 
 #: src/cli.rs
-msgid "After granting access, run setup again with --steam-access-confirmed."
-msgstr "Después de dar acceso, volvé a ejecutar la instalación con --steam-access-confirmed."
+msgid "After checking Steam, run setup again with --steam-access-confirmed."
+msgstr "Después de comprobarlo, volvé a ejecutar la configuración con --steam-access-confirmed."
 
 #: src/cli.rs
 #, rust-format
@@ -858,6 +858,14 @@ msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr "{first} y {second} reemplazan los mismos archivos. Elegí uno o usá un preset."
 
 #: src/setup/shadow_profile.rs
+msgid "Multiple profiles match after the move. Restore the selection in the original game folder first."
+msgstr "Varios perfiles coinciden después del traslado. Primero restaurá la selección en la carpeta original del juego."
+
+#: src/setup/shadow_profile.rs
+msgid "Cannot identify the moved profile. Restore it in the original game folder before moving it again."
+msgstr "No se puede identificar el perfil que moviste. Restauralo en la carpeta original del juego antes de volver a moverlo."
+
+#: src/setup/shadow_profile.rs
 #, rust-format
 msgid "Disable {manual} in SA Mod Manager before installing {selected}."
 msgstr "Desactivá {manual} en SA Mod Manager antes de instalar {selected}."
@@ -948,6 +956,14 @@ msgid "Start {game} from Steam. The mod manager opens first, so you can turn mod
 msgstr "Abrí {game} desde Steam. Primero se abre el gestor de mods, así podés activar o desactivar mods antes de jugar."
 
 #: src/steam/shadow.rs
+msgid "Adventure Mods cannot check whether Steam is running. Exit Steam completely before you confirm."
+msgstr "Adventure Mods no puede comprobar si Steam está en ejecución. Cerrá Steam por completo antes de confirmar."
+
+#: src/steam/shadow.rs
+msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
+msgstr "Salí de Steam para que Adventure Mods pueda agregar el acceso directo al gestor. En Steam Deck, usá el modo Escritorio."
+
+#: src/steam/shadow.rs
 #, rust-format
 msgid "In Flatseal, give Steam read and write access to {path}."
 msgstr "En Flatseal, dale a Steam acceso de lectura y escritura a {path}."
@@ -968,10 +984,6 @@ msgstr "Iniciá sesión en Steam, instalá Proton 10.0 desde Herramientas y sal�
 #: src/steam/shadow.rs
 msgid "Install Proton 10.0 from Tools and exit Steam. If Proton is on another drive, use Choose Steam Folder to select that library."
 msgstr "Instalá Proton 10.0 desde Herramientas y cerrá Steam. Si Proton está en otra unidad, usá Elegir carpeta de Steam para seleccionar esa biblioteca."
-
-#: src/steam/shadow.rs
-msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
-msgstr "Salí de Steam para que Adventure Mods pueda agregar el acceso directo al gestor. En Steam Deck, usá el modo Escritorio."
 
 #: src/steam/shadow.rs
 msgid "Check the Steam account and manager shortcut, then try again."

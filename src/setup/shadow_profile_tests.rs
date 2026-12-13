@@ -414,6 +414,7 @@ proptest::proptest! {
         };
         let original = super::Original {
             applied: None,
+            previous_file: None,
             file: super::ProfileId { inode: 42, created: None },
             mods: mods.clone(),
             catalog: CATALOG.iter().map(|s| s.to_string()).collect(),
@@ -862,5 +863,156 @@ fn a_portable_copy_and_a_renamed_file_cannot_claim_the_same_profile() -> Result<
     let error = restore(game.path()).expect_err("ambiguous profile");
     assert!(error.to_string().contains("Ambiguous"), "{error}");
     assert_eq!(read(&renamed)?["EnabledMods"], json!(["reloaded"]));
+    Ok(())
+}
+
+#[test]
+fn moved_profile_follows_a_rename_even_if_the_old_name_is_reused() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    fs::write(
+        dir.join("Default.json"),
+        r#"{"EnabledMods":["Personal"],"EnabledCodes":["My codes"]}"#,
+    )?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    for reuse in [true, false] {
+        let (copy, target) = game_with_profiles()?;
+        fs::copy(dir.join(BACKUP), target.join(BACKUP))?;
+        fs::copy(dir.join("Default.json"), target.join("My run.json"))?;
+        let mut list = vec![json!({"Filename":"My run.json"})];
+        let replacement = br#"{"EnabledMods":["Other","reloaded"]}"#;
+        if reuse {
+            fs::write(target.join("Default.json"), replacement)?;
+            list.push(json!({"Filename":"Default.json"}));
+        }
+        fs::write(
+            target.join("profiles.json"),
+            json!({"ProfilesList":list}).to_string(),
+        )?;
+        assert!(restore(copy.path())?);
+        if reuse {
+            assert_eq!(fs::read(target.join("Default.json"))?, replacement);
+        }
+        assert_eq!(
+            read(&target.join("My run.json"))?["EnabledMods"],
+            json!(["Personal"])
+        );
+        assert!(!is_managed(copy.path()));
+    }
+    Ok(())
+}
+
+#[test]
+fn moved_identical_profiles_keep_the_backup_for_manual_recovery() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let (copy, target) = game_with_profiles()?;
+    fs::copy(dir.join(BACKUP), target.join(BACKUP))?;
+    let applied = fs::read(dir.join("Default.json"))?;
+    fs::write(target.join("My run.json"), &applied)?;
+    fs::write(target.join("Default.json"), &applied)?;
+    fs::write(
+        target.join("profiles.json"),
+        r#"{"ProfilesList":[{"Filename":"My run.json"},{"Filename":"Default.json"}]}"#,
+    )?;
+    assert!(restore(copy.path()).is_err());
+    assert!(is_managed(copy.path()));
+    assert_eq!(fs::read(target.join("Default.json"))?, applied);
+    assert_eq!(fs::read(target.join("My run.json"))?, applied);
+    Ok(())
+}
+
+#[test]
+fn interrupted_backup_publish_can_be_retried_or_restored() -> Result<()> {
+    for retry in [false, true] {
+        let (game, dir) = game_with_profiles()?;
+        let profile = dir.join("Default.json");
+        fs::write(&profile, r#"{"EnabledMods":["Personal"]}"#)?;
+        // Retain the exact original file, as if the process stopped before exchange.
+        let before = dir.join("before");
+        fs::hard_link(&profile, &before)?;
+        apply(game.path(), &["ui-fixes"], CATALOG)?;
+        fs::rename(&before, &profile)?;
+        if retry {
+            apply(game.path(), &["High-Res"], CATALOG)?;
+        }
+        assert!(restore(game.path())?);
+        assert_eq!(read(&profile)?["EnabledMods"], json!(["Personal"]));
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_flashbacks_and_a_managed_copy_cannot_be_activated_together() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    let manual = game.path().join("mods/Remastered Flashbacks 16x10");
+    fs::create_dir(&manual)?;
+    fs::write(
+        manual.join("mod.ini"),
+        "Name=16x10 Remastered Flashbacks\nGameBananaItemId=747389",
+    )?;
+    fs::write(
+        dir.join("Default.json"),
+        r#"{"EnabledMods":["Remastered Flashbacks 16x10"]}"#,
+    )?;
+    let error =
+        super::validate(game.path(), &["Remastered Flashbacks"]).expect_err("duplicate variant");
+    assert!(error.to_string().contains("16x10"));
+    super::validate(game.path(), &["reloaded"])?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_first_profile_and_index_writes_are_recoverable() -> Result<()> {
+    for retry in [true, false] {
+        let (game, dir) = game_with_profiles()?;
+        apply(game.path(), &["reloaded"], CATALOG)?;
+        fs::remove_file(dir.join("Default.json"))?;
+        fs::remove_file(dir.join("profiles.json"))?;
+        if retry {
+            apply(game.path(), &["High-Res"], CATALOG)?;
+        }
+        assert!(restore(game.path())?);
+        assert!(!is_managed(game.path()));
+        assert_eq!(dir.join("Default.json").exists(), retry);
+    }
+    let (game, dir) = game_with_profiles()?;
+    fs::write(dir.join("Profiles.json"), super::DEFAULT_INDEX)?;
+    fs::write(dir.join("Default.json"), r#"{"EnabledMods":["Personal"]}"#)?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    fs::rename(dir.join("profiles.json"), dir.join("Profiles.json"))?;
+    assert!(restore(game.path())?);
+    assert!(dir.join("Profiles.json").is_file());
+    assert!(!dir.join("profiles.json").exists());
+    assert_eq!(
+        read(&dir.join("Default.json"))?["EnabledMods"],
+        json!(["Personal"])
+    );
+    Ok(())
+}
+
+#[test]
+fn restore_retries_a_failed_backup_removal_after_deleting_the_managed_profile() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let custom = dir.join("Custom.json");
+    let original = br#"{"EnabledMods":["My mod","reloaded"]}"#;
+    fs::write(&custom, original)?;
+    fs::write(
+        dir.join("profiles.json"),
+        r#"{"ProfilesList":[{"Filename":"Custom.json"}]}"#,
+    )?;
+    fs::remove_file(dir.join("Default.json"))?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+    let error = restore(game.path()).expect_err("read-only directory");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(
+        error.downcast::<std::io::Error>()?.kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(is_managed(game.path()));
+    assert!(restore(game.path())?);
+    assert!(!is_managed(game.path()));
+    assert_eq!(fs::read(custom)?, original);
     Ok(())
 }

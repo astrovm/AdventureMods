@@ -51,7 +51,7 @@ fn prepare(staging: &Path, entry: &ModEntry) -> Result<(PathBuf, BTreeSet<PathBu
     let root = ini.parent().context("Missing mod folder")?;
     let descriptor = fs::read_to_string(staging.join(ini))?;
     ensure!(
-        shadow_catalog::identify(&descriptor).is_some_and(|found| found.slug == entry.slug),
+        shadow_catalog::matches_archive(entry, &descriptor),
         "Unexpected mod.ini for {}",
         entry.name
     );
@@ -65,7 +65,21 @@ fn prepare(staging: &Path, entry: &ModEntry) -> Result<(PathBuf, BTreeSet<PathBu
             "Reserved filename in mod: {reserved}"
         );
     }
-    Ok((staging.join(root), files))
+    // Every supported package contains game data. Metadata, screenshots and
+    // default settings alone must never replace a working installation.
+    let root = staging.join(root);
+    ensure!(
+        files.iter().any(|file| {
+            file.extension().is_some_and(|extension| {
+                ["one", "dat", "txd", "dff", "xncp", "pac", "fnt", "adx"]
+                    .iter()
+                    .any(|ext| extension.eq_ignore_ascii_case(ext))
+            }) && root.join(file).metadata().is_ok_and(|meta| meta.len() != 0)
+        }),
+        "The Shadow archive for {} contains no game assets",
+        entry.name
+    );
+    Ok((root, files))
 }
 
 fn is_save(path: &Path) -> bool {
@@ -83,6 +97,14 @@ fn carry_over(old: &Path, staged: &Path, incoming: &BTreeSet<PathBuf>) -> Result
     } else {
         None
     };
+    // Remove package defaults only once and before copying user files. On a
+    // case-sensitive drive both Config.ini and config.ini may contain settings.
+    let settings = |path: &Path| path.as_os_str().eq_ignore_ascii_case(MOD_USER_CONFIG_FILE);
+    if existing.iter().any(|file| settings(file)) {
+        for default in incoming.iter().filter(|file| settings(file)) {
+            fs::remove_file(staged.join(default))?;
+        }
+    }
     for path in existing {
         if matches!(
             path.to_str(),
@@ -90,11 +112,7 @@ fn carry_over(old: &Path, staged: &Path, incoming: &BTreeSet<PathBuf>) -> Result
         ) {
             continue;
         }
-        if path.as_os_str().eq_ignore_ascii_case(MOD_USER_CONFIG_FILE) {
-            if let Some(default) = super::find_file_icase(staged, MOD_USER_CONFIG_FILE) {
-                fs::remove_file(default)?;
-            }
-        } else if !is_save(&path) {
+        if !settings(&path) && !is_save(&path) {
             if shipped.as_ref().unwrap_or(incoming).contains(&path) {
                 continue;
             }

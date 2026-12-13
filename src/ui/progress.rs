@@ -508,6 +508,7 @@ pub struct ModDownloadEstimate {
 pub(crate) fn estimate_mod_downloads(
     game_path: &std::path::Path,
     mods: &[common::ModEntry],
+    resolution: (u32, u32),
     size_of: impl Fn(&common::ModEntry) -> Option<u64> + Sync,
 ) -> Vec<ModDownloadEstimate> {
     const WORKERS: usize = 4;
@@ -522,6 +523,11 @@ pub(crate) fn estimate_mod_downloads(
                     let Some(mod_entry) = mods.get(index) else {
                         break;
                     };
+                    let mod_entry = crate::setup::shadow_catalog::for_display(
+                        mod_entry,
+                        resolution.0,
+                        resolution.1,
+                    );
                     let installed = common::is_mod_installed(game_path, mod_entry);
                     let size = if installed { None } else { size_of(mod_entry) };
                     estimates.lock().expect("download estimates lock")[index] =
@@ -1092,7 +1098,7 @@ mod tests {
         )
         .unwrap();
 
-        let estimates = estimate_mod_downloads(tmp.path(), mods, |_| Some(42));
+        let estimates = estimate_mod_downloads(tmp.path(), mods, (1920, 1080), |_| Some(42));
 
         assert_eq!(estimates.len(), mods.len());
         assert_eq!(

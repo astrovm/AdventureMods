@@ -285,9 +285,12 @@ fn config_generation_errors_are_reported_after_the_mods_install() {
     assert_eq!(events, vec!["started", "finished", "config"]);
 }
 
+const DIRECT_BASE: &str = "ADVENTURE_MODS_DIRECT_URL_BASE_OVERRIDE";
+
 /// Downloads served by a local server and extracted by a fake 7zz, with the
 /// download cache in a scratch folder. Holds the environment lock.
 struct DownloadEnv {
+    previous_base: Option<std::ffi::OsString>,
     dir: tempfile::TempDir,
     _lock: MutexGuard<'static, ()>,
 }
@@ -322,7 +325,11 @@ cp "$archive" "$dest/Mod/mod.ini"
             std::env::set_var("ADVENTURE_MODS_7ZZ", &fake_7zz);
             std::env::set_var("ADVENTURE_MODS_CACHE_DIR", dir.path().join("cache"));
         }
-        Self { dir, _lock: lock }
+        Self {
+            dir,
+            _lock: lock,
+            previous_base: std::env::var_os(DIRECT_BASE),
+        }
     }
 
     fn game(&self) -> PathBuf {
@@ -344,6 +351,7 @@ cp "$archive" "$dest/Mod/mod.ini"
 
 impl Drop for DownloadEnv {
     fn drop(&mut self) {
+        crate::test_env::set_var(DIRECT_BASE, self.previous_base.take());
         unsafe {
             std::env::remove_var("ADVENTURE_MODS_7ZZ");
             std::env::remove_var("ADVENTURE_MODS_CACHE_DIR");
@@ -351,14 +359,19 @@ impl Drop for DownloadEnv {
     }
 }
 
-fn served_mod(name: &'static str, dir_name: &'static str, url: String) -> ModEntry {
+fn served_mod(
+    name: &'static str,
+    dir_name: &'static str,
+    base: &str,
+    url: &'static str,
+) -> ModEntry {
+    // DownloadEnv holds the process environment lock and restores this override.
+    crate::test_env::set_var(DIRECT_BASE, Some(format!("{base}/")));
     ModEntry {
         name,
         slug: dir_name,
         dir_name: Some(dir_name),
-        source: ModSource::DirectUrl {
-            url: Box::leak(url.into_boxed_str()),
-        },
+        source: ModSource::DirectUrl { url },
         description: "served by the test server",
         full_description: None,
         pictures: &[],
@@ -379,7 +392,7 @@ fn downloaded_mods_report_their_download_progress() {
     let env = DownloadEnv::new();
     let body = "Name=Downloaded Mod";
     let (base, _) = serve(move |_| Reply::ok(body));
-    let entry = served_mod("Downloaded Mod", "DownloadedMod", format!("{base}/mod.7z"));
+    let entry = served_mod("Downloaded Mod", "DownloadedMod", &base, "mod.7z");
     let mut downloads = Vec::new();
     let mut events = Vec::new();
 
@@ -414,7 +427,7 @@ fn downloaded_mods_report_their_download_progress() {
 fn download_progress_callback_errors_stop_the_install() {
     let env = DownloadEnv::new();
     let (base, _) = serve(|_| Reply::ok("Name=Stopped Mod"));
-    let entry = served_mod("Stopped Mod", "StoppedMod", format!("{base}/mod.7z"));
+    let entry = served_mod("Stopped Mod", "StoppedMod", &base, "mod.7z");
 
     let result = install(&env.game(), &[&entry], |progress| {
         if event_name(&progress) == "download" {
@@ -433,7 +446,7 @@ fn download_progress_callback_errors_stop_the_install() {
 fn failing_mods_are_retried_then_reported_by_name() {
     let env = DownloadEnv::new();
     let (base, log) = serve(|_| Reply::ok("gone").status("500 Internal Server Error"));
-    let entry = served_mod("Broken Mod", "BrokenMod", format!("{base}/broken.7z"));
+    let entry = served_mod("Broken Mod", "BrokenMod", &base, "broken.7z");
     let mut events = Vec::new();
 
     let error = install(&env.game(), &[&entry], |progress| {
@@ -461,7 +474,7 @@ fn a_mod_that_fails_once_installs_on_the_second_try() {
         0 => Reply::ok("busy").status("503 Service Unavailable"),
         _ => Reply::ok("Name=Retry Mod"),
     });
-    let entry = served_mod("Retry Mod", "RetryMod", format!("{base}/retry.7z"));
+    let entry = served_mod("Retry Mod", "RetryMod", &base, "retry.7z");
 
     install(&env.game(), &[&entry], |_| Ok(())).unwrap();
 
@@ -481,7 +494,7 @@ fn cancelling_during_a_download_stops_without_retrying() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         Reply::ok("Name=Slow Mod")
     });
-    let entry = served_mod("Slow Mod", "SlowMod", format!("{base}/slow.7z"));
+    let entry = served_mod("Slow Mod", "SlowMod", &base, "slow.7z");
 
     let error = install(&env.game(), &[&entry], |progress| {
         if event_name(&progress) == "started" {
@@ -514,7 +527,7 @@ fn prefetch_stops_downloading_once_cancelled() {
             Reply::ok("Name=Prefetch Mod")
         }
     });
-    let entry = served_mod("Prefetch Mod", "PrefetchMod", format!("{base}/prefetch.7z"));
+    let entry = served_mod("Prefetch Mod", "PrefetchMod", &base, "prefetch.7z");
 
     prefetch_mod_archives(&env.game(), &[&entry], &cancelled, &|_, _| {});
 
@@ -545,7 +558,7 @@ fn prefetch_tries_a_failed_download_again_and_says_so() {
         0 => Reply::ok("busy").status("503 Service Unavailable"),
         _ => Reply::ok("Name=Retry Mod"),
     });
-    let entry = served_mod("Retry Mod", "RetryMod", format!("{base}/retry.7z"));
+    let entry = served_mod("Retry Mod", "RetryMod", &base, "retry.7z");
 
     let events = prefetch_events(&env, &entry);
 
@@ -566,7 +579,7 @@ fn prefetch_tries_a_failed_download_again_and_says_so() {
 fn prefetch_gives_up_after_the_last_attempt() {
     let env = DownloadEnv::new();
     let (base, log) = serve(|_| Reply::ok("busy").status("503 Service Unavailable"));
-    let entry = served_mod("Down Mod", "DownMod", format!("{base}/down.7z"));
+    let entry = served_mod("Down Mod", "DownMod", &base, "down.7z");
 
     let events = prefetch_events(&env, &entry);
 

@@ -65,15 +65,37 @@ fn manager_exe(game: &Path) -> PathBuf {
     manager_dir(&host_path(game)).join("SAModManager.exe")
 }
 
-/// Steam holds shared locks on its logs while running. An exclusive lock probe
-/// works even inside Flatpak, where a host PID is not visible. Never write a log.
-fn steam_running(root: &Path) -> bool {
-    ["connection_log.txt", "compat_log.txt"].iter().any(|log| {
-        let Ok(file) = File::open(root.join("logs").join(log)) else {
-            return false;
+/// Steam holds shared locks on its logs while running. A portal may reject
+/// flock or keep locks local to its FUSE mount. Neither a probe error nor a
+/// local lock there proves that the host client has exited.
+fn steam_exit_prompt(root: &Path) -> Result<Option<&'static str>> {
+    let mut unknown = library::portal_host_path(root).is_some();
+    for log in ["connection_log.txt", "compat_log.txt"] {
+        let file = match File::open(root.join("logs").join(log)) {
+            Ok(file) => file,
+            Err(error) => {
+                unknown |= error.kind() != std::io::ErrorKind::NotFound;
+                continue;
+            }
         };
-        matches!(file.try_lock(), Err(TryLockError::WouldBlock))
-    })
+        unknown |= lock_unverified(file.try_lock())?;
+    }
+    Ok(unknown.then_some(tr!(
+        "Adventure Mods cannot check whether Steam is running. Exit Steam completely before you confirm."
+    )))
+}
+
+fn lock_unverified(result: std::result::Result<(), TryLockError>) -> Result<bool> {
+    match result {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => {
+            let message = tr!(
+                "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
+            );
+            anyhow::bail!(message);
+        }
+        Err(TryLockError::Error(_)) => Ok(true),
+    }
 }
 
 pub(crate) const STEAM_FOLDER: &str = "shadow-steam-folder";
@@ -188,13 +210,7 @@ fn steam_root(
             ));
             continue;
         }
-        ensure!(
-            !steam_running(&root),
-            "{}",
-            tr!(
-                "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
-            )
-        );
+        let exit_prompt = steam_exit_prompt(&root)?;
         let (user, registered) = match shortcut::validate(&root, manager) {
             Ok(registered) => registered,
             Err(err) => {
@@ -204,7 +220,7 @@ fn steam_root(
                 continue;
             }
         };
-        let access_prompt = if flatpak_steam(&root) {
+        let mut access_prompt = if flatpak_steam(&root) {
             match steam_access(game) {
                 Ok(prompt) => prompt,
                 Err(err) => {
@@ -215,6 +231,12 @@ fn steam_root(
         } else {
             None
         };
+        if let Some(prompt) = exit_prompt {
+            access_prompt = Some(match access_prompt {
+                Some(grant) => format!("{prompt} {grant}"),
+                None => prompt.to_owned(),
+            });
+        }
         ensure!(
             selected.is_none(),
             "{}",
@@ -315,13 +337,7 @@ pub fn finish_message() -> &'static str {
 
 pub(crate) fn register(game: &Path, client: Client) -> Result<()> {
     // Recheck after downloads. Steam may have started while setup was running.
-    ensure!(
-        !steam_running(&client.root),
-        "{}",
-        tr!(
-            "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
-        )
-    );
+    let client = recheck(game, Some(&client))?;
     shortcut::register(&client.root, &manager_exe(game), &client.user)
 }
 

@@ -1969,8 +1969,11 @@ fn shadow_sandbox_prompts_for_the_exact_steam_grant_before_setup() -> anyhow::Re
     drop(log);
     setup.on_next();
     assert_eq!(setup.step().map(|s| s.id), Some(StepId::SteamConfig));
+    // Two Start presses can be queued before another frame is rendered.
     let label = setup.pad_next_label();
     let message = setup.steam_status().message.clone();
+    setup.on_next();
+    assert_eq!(setup.step().map(|s| s.id), Some(StepId::SteamConfig));
     let mut view = harness(setup);
     press(&mut view, "Confirm Access");
     set_var("PATH", previous);
@@ -1978,5 +1981,66 @@ fn shadow_sandbox_prompts_for_the_exact_steam_grant_before_setup() -> anyhow::Re
     assert!(message.contains("Flatseal"));
     assert!(message.contains(&game.path().display().to_string()));
     assert_eq!(step_id(view.state()), StepId::SelectMods);
+    Ok(())
+}
+
+#[test]
+fn shadow_refreshes_the_download_estimate_without_pointer_or_controller_input() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    // A narrow window has no preview workers, so an image upload cannot
+    // schedule a repaint and hide a broken download notification.
+    view.set_size(egui::vec2(700.0, 800.0));
+    view.run_steps(2);
+    press(&mut view, "Continue");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let flow = &mut view.state_mut().flow;
+    flow.estimates = None;
+    flow.estimates_rx = Some(receiver);
+    view.run_steps(12);
+    view.get_by_label("Checking download size…");
+    let delay = view.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert_eq!(delay, Duration::from_millis(100));
+    assert!(!view.state().flow.busy());
+    sender
+        .send(Ok(vec![
+            ModDownloadEstimate {
+                size: Some(1_000_000),
+                installed: false
+            };
+            9
+        ]))
+        .expect("active receiver");
+    view.run_steps(12);
+    view.get_by_label("4 MB to download");
+    assert_eq!(
+        view.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+        std::time::Duration::MAX
+    );
+}
+
+#[test]
+fn shadow_estimates_check_the_installed_aspect_ratio_before_skipping_a_download()
+-> anyhow::Result<()> {
+    let game = game_dir(&["proton-ready"]);
+    let dir = game.path().join("mods/Remastered Flashbacks");
+    std::fs::create_dir_all(dir.join("Level/assets"))?;
+    std::fs::write(dir.join("Level/assets/old.TXD"), "deck")?;
+    std::fs::write(
+        dir.join("mod.ini"),
+        "Name=16x10 Remastered Flashbacks\nGameBananaItemId=747389",
+    )?;
+    for (resolution, expected) in [((1920, 1080), false), ((1280, 800), true)] {
+        let mut setup = flow(GameKind::Shadow, game.path(), work());
+        setup.resolution = Some(resolution);
+        setup.on_next();
+        let variant = setup
+            .estimates_rx
+            .take()
+            .expect("size request")
+            .recv_timeout(Duration::from_secs(5))??[5];
+        assert_eq!(variant.installed, expected);
+        assert_eq!(variant.size.is_none(), expected);
+    }
     Ok(())
 }

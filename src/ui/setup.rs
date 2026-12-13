@@ -271,6 +271,8 @@ pub struct SetupFlow {
     // Steam/Proton status for the current visit to the Steam step. Refreshed
     // whenever the user navigates or asks to check again.
     steam_status: Option<SteamConfigStatus>,
+    // A cached status can change between two input events in a single frame.
+    displayed_client: Option<shadow::Client>,
     steam_folders: Vec<PathBuf>,
     client: Option<shadow::Client>,
     estimates: Option<Vec<ModDownloadEstimate>>,
@@ -327,6 +329,7 @@ impl SetupFlow {
             selected_mods,
             languages,
             steam_status: None,
+            displayed_client: None,
             steam_folders: Vec::new(),
             client: None,
             estimates: None,
@@ -649,10 +652,8 @@ impl SetupFlow {
         let (width, height) = resolution_or_fallback(self.resolution);
         std::thread::spawn(move || {
             let estimates = std::panic::catch_unwind(|| {
-                estimate_mod_downloads(&path, mods, |mod_entry| {
-                    size_of.and_then(|size_of| {
-                        size_of(shadow_catalog::for_display(mod_entry, width, height))
-                    })
+                estimate_mod_downloads(&path, mods, (width, height), |mod_entry| {
+                    size_of.and_then(|size_of| size_of(mod_entry))
                 })
             });
             let _ = tx.send(blocking::spawn_result(estimates));
@@ -693,6 +694,7 @@ impl SetupFlow {
         self.steam_folders = vec![folder];
         self.client = None;
         self.steam_status = None;
+        self.displayed_client = None;
         self.focus_primary = true;
     }
 
@@ -713,7 +715,8 @@ impl SetupFlow {
             return;
         }
         // Only Confirm Access can accept the exact grant the user saw.
-        let displayed = self.steam_status.take().and_then(|status| status.client);
+        let displayed = self.displayed_client.take();
+        self.steam_status = None;
 
         if self.error.is_some() {
             // Retry the current step.
@@ -753,6 +756,7 @@ impl SetupFlow {
 
     pub fn on_back(&mut self) {
         self.steam_status = None;
+        self.displayed_client = None;
         if self.busy() || self.is_last_step() {
             return;
         }
@@ -1138,6 +1142,7 @@ impl SetupFlow {
             StepKind::Info if step.id == StepId::SteamConfig => {
                 let description = &step.description;
                 let status = self.steam_status().clone();
+                self.displayed_client = status.client.clone();
                 let message = if status.message.is_empty() {
                     description.to_owned()
                 } else {
@@ -1369,6 +1374,12 @@ impl SetupFlow {
     }
 
     fn show_mod_selection(&mut self, ui: &mut Ui, images: &mut ImageCache) {
+        // The estimate arrives on a worker channel. Keep polling while
+        // this screen is visible, even if the controller stays idle.
+        if self.estimates_rx.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let mods = common::recommended_mods_for_game(self.game.kind);
         let presets = common::presets_for_game(self.game.kind);
         let preset = self.matching_preset().map(|index| &presets[index]);

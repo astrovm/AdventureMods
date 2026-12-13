@@ -204,13 +204,14 @@ mod tests {
         set_var("PATH", path);
         set_var("SNAP", snap);
         result?;
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while std::fs::read_to_string(&marker).ok().as_deref()
-            != Some("steam://rungameid/12345678901234567890")
-        {
-            assert!(std::time::Instant::now() < until, "wrong launch command");
+        // The launcher is asynchronous. Check the same bounded condition
+        // whether it finished before the parent or while we were waiting.
+        let delivered = (0..600).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+            std::fs::read_to_string(&marker).ok().as_deref()
+                == Some("steam://rungameid/12345678901234567890")
+        });
+        assert!(delivered, "wrong launch command");
         Ok(())
     }
 

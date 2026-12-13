@@ -57,7 +57,7 @@ It works with a controller too, so you can use it from the couch or in Steam Dec
 2. Open Adventure Mods and select **Shadow Recompiled**. For a custom location, select **Choose Folder** and choose the folder containing the actual Linux executable `ShadowRecomp`. A folder containing only a link to the executable will not work.
 3. For the Flatpak game, select **Choose Flatpak Folder** if needed. Grant access to `~/.var/app/io.github.foxworkshop.shadowrecomp/data`. Adventure Mods remembers the folder.
 4. Select **Set Up**. If you have more than one Steam installation or need to grant access, select **Choose Steam Folder**. Choose the Steam folder that contains `config` and `userdata`. If Proton 10.0 is on another drive, select **Choose Steam Folder** again and choose the Steam library on that drive.
-5. Select **Continue**, choose a preset or individual mods, then select **Install**. If you see **Confirm Access**, first check the Steam Flatpak permissions below. The game keeps its own language and display settings.
+5. Select **Continue**, choose a preset or individual mods, then select **Install**. If you see **Confirm Access**, check that Steam has exited. For Flatpak Steam, also check the permissions below. The game keeps its own language and display settings.
 6. Start the game directly or select **Open Manager**. In Steam, the shortcut opens SA Mod Manager under Proton 10.0. If Adventure Mods cannot open the selected Steam client, open the shortcut from that client's library. Use **Save & Play** to apply changes and start the native game.
 
 #### If Steam is a Flatpak
@@ -78,7 +78,7 @@ Steam and Adventure Mods need separate access to the game. Exit Steam. In [Flats
 
 You can add [Adventure Camera](https://gamebanana.com/mods/742645) and [Shadow Retranslated](https://gamebanana.com/mods/745724) to **Original Enhanced**. Choosing a mod turns off conflicting mods. Remastered Flashbacks uses the closest available screen ratio, including 16:10 on Steam Deck.
 
-The native and Flatpak games have separate shortcuts. If you move the game, rename the old shortcut in Steam before you set up the new folder. Adventure Mods does not overwrite conflicting shortcuts.
+The native and Flatpak games have separate shortcuts. Before moving the game to another drive, select **Restore** and rename the old shortcut in Steam. If you already moved the game, Adventure Mods can recognize an unchanged profile even after a rename. If it cannot find a unique match, it keeps the backup and leaves the profiles alone. Adventure Mods does not overwrite conflicting shortcuts.
 
 Adventure Mods leaves manual mods and their activation alone. If a manual mod uses a folder needed by the selection, deselect the mod in Adventure Mods or move the manual copy out of `mods` first. If an enabled manual mod conflicts with the selection, disable it in SA Mod Manager. Updates keep your settings, saves and added files.
 
@@ -143,7 +143,7 @@ Use these with `setup` for scripting. When game, path or mod selection is left o
 | `--width`, `--height`        | Set resolution or choose the Flashbacks variant             |
 | `--libraryfolders-vdf /path` | Use a specific `libraryfolders.vdf` file     |
 | `--steam-library /path`      | Add a Steam library or select the Steam client folder for Shadow |
-| `--steam-access-confirmed`   | Confirm a Steam Flatpak folder grant when Adventure Mods cannot check it |
+| `--steam-access-confirmed`   | Confirm that Steam has exited and has folder access when Adventure Mods cannot check |
 
 For Shadow Recompiled, use `--game-path` to choose between installations. If Proton 10 is in another library, repeat `--steam-library` with that library's path. Steam must list the library in `libraryfolders.vdf`.
 

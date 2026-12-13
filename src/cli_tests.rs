@@ -2506,18 +2506,10 @@ fn shadow_cli_uses_its_own_prefix_and_reports_each_step_offline() -> anyhow::Res
         let id = shadow::launch_id(&game)? >> 32;
         let prefix = steam.join(format!("steamapps/compatdata/{id}/pfx"));
         for major in [8, 10] {
-            for dir in [
-                "host/fxr",
-                "shared/Microsoft.NETCore.App",
-                "shared/Microsoft.WindowsDesktop.App",
-            ] {
-                fs::create_dir_all(
-                    prefix
-                        .join("drive_c/Program Files/dotnet")
-                        .join(dir)
-                        .join(format!("{major}.0.1")),
-                )?;
-            }
+            crate::external::runtime_installer::write_test_frameworks(
+                &prefix.join("drive_c/Program Files/dotnet"),
+                &format!("{major}.0.1"),
+            )?;
         }
         let originals = [
             ("HOME", tmp.path().to_path_buf()),

@@ -2131,3 +2131,51 @@ fn shadow_accepts_only_portal_grants_for_libraries_listed_by_this_client() -> an
     assert_eq!(check()?.root, steam);
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shadow_confirms_exit_for_portals_even_if_mount_locks_succeed() -> anyhow::Result<()> {
+    use crate::steam::shadow;
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path();
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let steam = game.join("run/user/1000/doc/token/Steam");
+    for name in [
+        "userdata/42",
+        "config",
+        "logs",
+        "steamapps/common/Proton 10.0/files/bin",
+    ] {
+        fs::create_dir_all(steam.join(name))?;
+    }
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    fs::write(
+        steam.join("steamapps/common/Proton 10.0/files/bin/wine64"),
+        "test",
+    )?;
+    let file = fs::File::create(steam.join("logs/connection_log.txt"))?;
+    let check = || shadow::check_setup(game, std::slice::from_ref(&steam));
+    let direct = check()?;
+    assert!(direct.access_prompt.is_none());
+    set_host_path_xattr(&steam, Path::new("/home/deck/.local/share/Steam"));
+    assert!(
+        check()?
+            .access_prompt
+            .as_deref()
+            .is_some_and(|s| s.contains("Steam"))
+    );
+    assert!(shadow::register(game, direct).is_err());
+    file.lock_shared()?;
+    assert!(
+        check()
+            .expect_err("host lock visible")
+            .to_string()
+            .contains("Exit Steam")
+    );
+    assert!(!steam.join("userdata/42/config").exists());
+    Ok(())
+}

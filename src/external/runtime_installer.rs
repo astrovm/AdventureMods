@@ -23,13 +23,32 @@ const DOTNET_PACKAGES: [(&str, &str); 2] = [
     ("DESKTOP", "windowsdesktop-runtime"),
 ];
 
-/// Versioned folders a .NET package unpacks. Windows Desktop goes last: its
-/// folder is what marks the runtime as installed.
-const DOTNET_VERSIONED_DIRS: [&str; 3] = [
-    "host/fxr",
-    "shared/Microsoft.NETCore.App",
-    "shared/Microsoft.WindowsDesktop.App",
+/// Required startup files in the x64 runtime and Windows Desktop packages.
+/// Empty or partial framework directories do not constitute an installation.
+const FRAMEWORKS: [(&str, &[&str]); 3] = [
+    ("host/fxr", &["hostfxr.dll"]),
+    (
+        "shared/Microsoft.NETCore.App",
+        &[
+            "hostpolicy.dll",
+            "coreclr.dll",
+            "System.Private.CoreLib.dll",
+        ],
+    ),
+    (
+        "shared/Microsoft.WindowsDesktop.App",
+        &["PresentationFramework.dll", "System.Windows.Forms.dll"],
+    ),
 ];
+
+fn framework_ready(path: &Path, files: &[&str]) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && files.iter().all(|file| {
+            path.join(file)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() != 0)
+        })
+}
 
 /// x64 zip of the .NET package `file_name` for `major`.
 ///
@@ -67,24 +86,33 @@ fn parse_dotnet_version(text: &str) -> Option<DotnetVersion> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-/// Versions of .NET Desktop Runtime installed in the prefix.
+/// Only a complete newest patch counts. A newer empty host/fxr folder
+/// takes precedence over a working older installation at application launch.
 fn installed_dotnet_versions(prefix: &Path) -> Vec<DotnetVersion> {
-    let Ok(entries) = std::fs::read_dir(windows_desktop_app_dir(prefix)) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            DOTNET_VERSIONED_DIRS.iter().all(|dir| {
-                dotnet_dir(prefix)
-                    .join(dir)
-                    .join(entry.file_name())
-                    .symlink_metadata()
-                    .is_ok_and(|meta| meta.is_dir())
-            })
+    let dotnet = dotnet_dir(prefix);
+    let mut newest = std::collections::BTreeMap::new();
+    for (dir, _) in FRAMEWORKS {
+        let Ok(entries) = std::fs::read_dir(dotnet.join(dir)) else {
+            return Vec::new();
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some(version) = name.to_str().and_then(parse_dotnet_version) {
+                let current = newest.entry(version.0).or_insert((version, name.clone()));
+                if version > current.0 {
+                    *current = (version, name);
+                }
+            }
+        }
+    }
+    newest
+        .into_values()
+        .filter_map(|(version, name)| {
+            FRAMEWORKS
+                .iter()
+                .all(|(dir, files)| framework_ready(&dotnet.join(dir).join(&name), files))
+                .then_some(version)
         })
-        // Version folders look like "8.0.20", "10.0.12", etc.
-        .filter_map(|entry| parse_dotnet_version(entry.file_name().to_str()?))
         .collect()
 }
 
@@ -194,8 +222,8 @@ pub fn install_runtimes(game_path: &Path, app_id: u32) -> Result<()> {
 pub(crate) fn validate_prefix(root: &Path, prefix: &Path) -> Result<()> {
     let dotnet = dotnet_dir(&prefix.join("pfx"));
     let staging = prefix.join("adventure-mods-installers");
-    for target in DOTNET_VERSIONED_DIRS
-        .map(|part| dotnet.join(part))
+    for target in FRAMEWORKS
+        .map(|(part, _)| dotnet.join(part))
         .into_iter()
         .chain([staging])
     {
@@ -263,29 +291,40 @@ fn install_dotnet_major(major: u32, installer_dir: &Path, dotnet: &Path) -> Resu
 
 /// Move unpacked .NET folders from `staging` into `dotnet`.
 ///
-/// Anything already there is kept. Version folders only ever appear whole,
-/// moved in like this or written by Microsoft's installer, and .NET apps
-/// start through the newest `host/fxr` folder, not the top-level `dotnet.exe`.
+/// Check both downloads before publishing a version. A complete install
+/// may have extra files from Microsoft's installer. Never replace them.
 fn move_dotnet_into_place(staging: &Path, dotnet: &Path) -> Result<()> {
-    for dir in DOTNET_VERSIONED_DIRS {
-        let entries = std::fs::read_dir(staging.join(dir))
-            .with_context(|| format!("The .NET download has no {dir} folder"))?;
-        let versions = entries.collect::<std::io::Result<Vec<_>>>()?;
-        anyhow::ensure!(
-            !versions.is_empty(),
-            "The .NET download has an empty {dir} folder"
-        );
-        std::fs::create_dir_all(dotnet.join(dir))?;
-        for entry in versions {
+    let mut versions = std::collections::BTreeSet::new();
+    for (dir, _) in FRAMEWORKS {
+        let mut found = false;
+        for entry in std::fs::read_dir(staging.join(dir))
+            .with_context(|| format!("The .NET download has no {dir} folder"))?
+        {
+            versions.insert(entry?.file_name());
+            found = true;
+        }
+        anyhow::ensure!(found, "The .NET download has an empty {dir} folder");
+    }
+    for version in versions {
+        for (dir, files) in FRAMEWORKS {
+            let source = staging.join(dir).join(&version);
             anyhow::ensure!(
-                entry.file_type()?.is_dir(),
-                "Invalid .NET framework in {dir}"
+                framework_ready(&source, files),
+                "Incomplete .NET package at {}",
+                source.display()
             );
-            let target = dotnet.join(dir).join(entry.file_name());
-            move_if_new(&entry.path(), &target)?;
+        }
+        for (dir, files) in FRAMEWORKS {
+            let source = staging.join(dir).join(&version);
+            let target = dotnet.join(dir).join(&version);
+            if framework_ready(&target, files) {
+                continue;
+            }
+            std::fs::create_dir_all(dotnet.join(dir))?;
+            install_missing(&source, &target)?;
             anyhow::ensure!(
-                target.symlink_metadata()?.is_dir(),
-                "Expected a .NET framework folder at {}",
+                framework_ready(&target, files),
+                "Incomplete .NET framework at {}",
                 target.display()
             );
         }
@@ -299,6 +338,28 @@ fn move_dotnet_into_place(staging: &Path, dotnet: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Import missing files in an interrupted installation without following
+/// links or destroying a possibly unrelated existing file.
+fn install_missing(from: &Path, to: &Path) -> Result<()> {
+    if !to.try_exists()? || !from.is_dir() {
+        return move_if_new(from, to);
+    }
+    anyhow::ensure!(
+        to.symlink_metadata()?.is_dir(),
+        "Expected a .NET framework folder at {}",
+        to.display()
+    );
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        anyhow::ensure!(
+            !entry.file_type()?.is_symlink(),
+            "Unexpected link in .NET package"
+        );
+        install_missing(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
 fn move_if_new(from: &Path, to: &Path) -> Result<()> {
     if !to.try_exists()? && !to.is_symlink() {
         std::fs::rename(from, to)
@@ -308,14 +369,88 @@ fn move_if_new(from: &Path, to: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::write_test_frameworks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn add_runtime(prefix: &Path, version: &str) {
-        for dir in DOTNET_VERSIONED_DIRS {
-            std::fs::create_dir_all(dotnet_dir(prefix).join(dir).join(version))
-                .expect("create test framework");
+    pub(crate) fn write_test_frameworks(dotnet: &Path, version: &str) -> std::io::Result<()> {
+        for (dir, files) in FRAMEWORKS {
+            let path = dotnet.join(dir).join(version);
+            std::fs::create_dir_all(&path)?;
+            for file in files {
+                std::fs::write(path.join(file), b"test DLL")?;
+            }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_newer_partial_packages_and_empty_dlls_are_not_usable() -> Result<()> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let prefix = dir.path();
+        let dotnet = dotnet_dir(prefix);
+        add_runtime(prefix, "8.0.19");
+        add_runtime(prefix, "10.0.3");
+        fs::create_dir_all(dotnet.join("host/fxr/invalid"))?;
+        assert!(is_dotnet_installed(prefix));
+        fs::create_dir_all(windows_desktop_app_dir(prefix).join("10.0.4"))?;
+        assert_eq!(missing_dotnet_majors(prefix), [10]);
+        add_runtime(prefix, "10.0.4");
+        assert!(is_dotnet_installed(prefix));
+        for (folder, files) in FRAMEWORKS {
+            for name in files {
+                let path = dotnet.join(folder).join("10.0.4").join(name);
+                fs::write(&path, [])?;
+                assert!(!is_dotnet_installed(prefix), "empty {name}");
+                fs::remove_file(&path)?;
+                std::os::unix::fs::symlink(dir.path(), &path)?;
+                assert!(!is_dotnet_installed(prefix), "symlinked {name}");
+                fs::remove_file(&path)?;
+                fs::write(&path, b"valid")?;
+                assert!(is_dotnet_installed(prefix));
+            }
+        }
+        fs::create_dir_all(dotnet.join("host/fxr/10.0.5"))?;
+        assert!(!is_dotnet_installed(prefix));
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_repairs_only_missing_files_and_rejects_links() -> Result<()> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let dotnet = dir.path().join("dotnet");
+        let source = dir.path().join("source");
+        let part = "shared/Microsoft.NETCore.App/8.0.5";
+        let target = dotnet.join(part);
+        fs::create_dir_all(target.join("nested"))?;
+        fs::write(target.join("hostpolicy.dll"), "existing DLL")?;
+        write_test_frameworks(&source, "8.0.5")?;
+        fs::create_dir_all(source.join(part).join("nested"))?;
+        fs::write(source.join(part).join("nested/missing"), "restored")?;
+        let invalid = dir.path().join("invalid");
+        fs::create_dir(&invalid)?;
+        std::os::unix::fs::symlink(&target, invalid.join("linked"))?;
+        let result = install_missing(&invalid, &target);
+        assert!(
+            result
+                .expect_err("package link")
+                .to_string()
+                .contains("link")
+        );
+        assert!(!target.join("linked").exists());
+        move_dotnet_into_place(&source, &dotnet)?;
+        assert_eq!(fs::read(target.join("hostpolicy.dll"))?, b"existing DLL");
+        assert_eq!(fs::read(target.join("nested/missing"))?, b"restored");
+        assert!(target.join("coreclr.dll").is_file());
+        Ok(())
+    }
+
+    fn add_runtime(prefix: &Path, version: &str) {
+        write_test_frameworks(&dotnet_dir(prefix), version).expect("create test framework");
     }
 
     #[test]
@@ -475,9 +610,16 @@ esac
 case "$archive" in
     */dotnet-runtime-*)
         mkdir -p "$dest/host/fxr/$version" "$dest/shared/Microsoft.NETCore.App/$version"
+        echo "$version" > "$dest/host/fxr/$version/hostfxr.dll"
+        for file in coreclr.dll hostpolicy.dll System.Private.CoreLib.dll; do
+            echo "$version" > "$dest/shared/Microsoft.NETCore.App/$version/$file"
+        done
         echo "$version" > "$dest/dotnet.exe" ;;
     */windowsdesktop-runtime-*)
-        mkdir -p "$dest/shared/Microsoft.WindowsDesktop.App/$version" ;;
+        mkdir -p "$dest/shared/Microsoft.WindowsDesktop.App/$version"
+        for file in PresentationFramework.dll System.Windows.Forms.dll; do
+            echo "$version" > "$dest/shared/Microsoft.WindowsDesktop.App/$version/$file"
+        done ;;
 esac
 "#,
         )
@@ -537,7 +679,7 @@ esac
         result.unwrap();
         assert!(is_dotnet_installed(&compatdata.join("pfx")));
         for version in ["8.0.5", "10.0.5"] {
-            for dir in DOTNET_VERSIONED_DIRS {
+            for (dir, _) in FRAMEWORKS {
                 assert!(dotnet.join(dir).join(version).is_dir(), "{dir}/{version}");
             }
         }
@@ -613,6 +755,26 @@ esac
     }
 
     #[test]
+    fn shadow_prefix_preflight_stops_on_access_errors() -> Result<()> {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let prefix = root.join("compatdata/123");
+        let pfx = prefix.join("pfx");
+        fs::create_dir_all(&pfx)?;
+        fs::set_permissions(&pfx, fs::Permissions::from_mode(0o000))?;
+        let result = validate_prefix(root, &prefix);
+        fs::set_permissions(&pfx, fs::Permissions::from_mode(0o700))?;
+        let error = result.expect_err("inaccessible framework path");
+        assert_eq!(
+            error.downcast::<std::io::Error>()?.kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        validate_prefix(root, &prefix)
+    }
+
+    #[test]
     fn shadow_partial_runtime_or_an_incorrect_download_is_not_installed() -> Result<()> {
         use std::fs;
         let tmp = tempfile::tempdir()?;
@@ -634,6 +796,37 @@ esac
     }
 
     #[test]
+    fn shadow_empty_runtime_folders_cannot_pass_the_installation_check() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let prefix = tmp.path();
+        for version in ["8.0.5", "10.0.5"] {
+            for (dir, _) in FRAMEWORKS {
+                fs::create_dir_all(dotnet_dir(prefix).join(dir).join(version))?;
+            }
+        }
+        assert_eq!(missing_dotnet_majors(prefix), vec![8, 10]);
+        let _lock = crate::test_env::lock();
+        serve_dotnet_zips(tmp.path(), |_, major| format!("{major}.0.5"));
+        let installer = tmp.path().join("staging");
+        fs::create_dir(&installer)?;
+        let result = install_from_staging(prefix, &installer);
+        clear_dotnet_overrides();
+        result?;
+        assert!(is_dotnet_installed(prefix));
+        for version in ["8.0.5", "10.0.5"] {
+            assert!(
+                dotnet_dir(prefix)
+                    .join("host/fxr")
+                    .join(version)
+                    .join("hostfxr.dll")
+                    .is_file()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn shadow_runtime_never_treats_a_file_or_link_as_a_framework() -> Result<()> {
         use std::fs;
         for invalid in [
@@ -646,9 +839,7 @@ esac
             let tmp = tempfile::tempdir()?;
             let staging = tmp.path().join("staging");
             let dotnet = tmp.path().join("dotnet");
-            for dir in DOTNET_VERSIONED_DIRS {
-                fs::create_dir_all(staging.join(dir).join("8.0.5"))?;
-            }
+            write_test_frameworks(&staging, "8.0.5")?;
             let framework = "shared/Microsoft.WindowsDesktop.App/8.0.5";
             let dest = dotnet.join(framework);
             fs::create_dir_all(dotnet.join("shared/Microsoft.WindowsDesktop.App"))?;
@@ -657,7 +848,7 @@ esac
                 "dangling link" => std::os::unix::fs::symlink(tmp.path().join("missing"), &dest)?,
                 "installed link" => std::os::unix::fs::symlink(tmp.path(), &dest)?,
                 _ => {
-                    fs::remove_dir(staging.join(framework))?;
+                    fs::remove_dir_all(staging.join(framework))?;
                     if invalid == "archive file" {
                         fs::write(staging.join(framework), "broken")?;
                     }
@@ -675,13 +866,30 @@ esac
     }
 
     #[test]
+    fn shadow_complete_frameworks_do_not_get_replaced_during_a_repair() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let staged = tmp.path().join("staged");
+        let existing = tmp.path().join("installed");
+        write_test_frameworks(&staged, "8.0.5")?;
+        write_test_frameworks(&existing, "8.0.5")?;
+        let host = "host/fxr/8.0.5/hostfxr.dll";
+        fs::write(existing.join(host), "installer")?;
+        let missing = "shared/Microsoft.WindowsDesktop.App/8.0.5/PresentationFramework.dll";
+        fs::remove_file(existing.join(missing))?;
+        move_dotnet_into_place(&staged, &existing)?;
+        assert_eq!(fs::read(existing.join(host))?, b"installer");
+        assert!(staged.join(host).is_file());
+        assert_eq!(fs::read(existing.join(missing))?, b"test DLL");
+        Ok(())
+    }
+
+    #[test]
     fn move_dotnet_into_place_keeps_what_is_already_installed() {
         let tmp = tempfile::tempdir().unwrap();
         let staging = tmp.path().join("staging");
         let dotnet = tmp.path().join("dotnet");
-        for dir in DOTNET_VERSIONED_DIRS {
-            std::fs::create_dir_all(staging.join(dir).join("8.0.5")).unwrap();
-        }
+        write_test_frameworks(&staging, "8.0.5").expect("valid .NET package");
         std::fs::write(staging.join("dotnet.exe"), "new").unwrap();
         std::fs::write(staging.join("LICENSE.txt"), "license").unwrap();
         let installed = dotnet.join("shared/Microsoft.NETCore.App/8.0.5");
@@ -715,9 +923,7 @@ esac
         let tmp = tempfile::tempdir().unwrap();
         let staging = tmp.path().join("staging");
         let dotnet = tmp.path().join("dotnet");
-        for dir in DOTNET_VERSIONED_DIRS {
-            std::fs::create_dir_all(staging.join(dir).join("8.0.5")).unwrap();
-        }
+        write_test_frameworks(&staging, "8.0.5").expect("valid .NET package");
         let fxr = dotnet.join("host/fxr");
         std::fs::create_dir_all(&fxr).unwrap();
         std::fs::set_permissions(&fxr, std::fs::Permissions::from_mode(0o555)).unwrap();

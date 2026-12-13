@@ -87,9 +87,16 @@ pub fn mod_download_size(mod_entry: &ModEntry) -> Result<Option<u64>> {
 
 /// Whether `mod_entry` is already installed in the game's mods folder.
 pub fn is_mod_installed(game_path: &Path, mod_entry: &ModEntry) -> bool {
-    mod_entry
-        .dir_name
-        .is_some_and(|dir_name| mod_install_is_complete(&game_path.join("mods").join(dir_name)))
+    mod_entry.dir_name.is_some_and(|dir_name| {
+        let dest = game_path.join("mods").join(dir_name);
+        if matches!(mod_entry.source, ModSource::GameBananaVariant { .. }) {
+            let path = dest.join("mod.ini");
+            return !path.is_symlink()
+                && std::fs::read_to_string(path)
+                    .is_ok_and(|ini| shadow_catalog::matches_archive(mod_entry, &ini));
+        }
+        mod_install_is_complete(&dest)
+    })
 }
 
 /// The latest file of a GameBanana item: its download URL and size in bytes.
@@ -698,9 +705,7 @@ fn mod_archive_need(game_path: &Path, mod_entry: &ModEntry) -> Result<ModArchive
         .dir_name
         .map(|dir_name| mods_dir.join(dir_name))
         .filter(|dest| dest.is_dir());
-    let installed_complete = installed_dir
-        .as_deref()
-        .is_some_and(mod_install_is_complete);
+    let installed_complete = is_mod_installed(game_path, mod_entry);
 
     let url = match resolve_download_url(&mod_entry.source) {
         Ok(url) => url,

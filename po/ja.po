@@ -79,12 +79,12 @@ msgid "Setup complete!"
 msgstr "セットアップが完了しました！"
 
 #: src/cli.rs
-msgid "Did you grant Steam access to the game folder?"
-msgstr "Steamにゲームフォルダーへのアクセスを許可しましたか？"
+msgid "Has Steam exited, and can it access the game folder?"
+msgstr "Steamを終了しましたか？ Steamはゲームフォルダーにアクセスできますか？"
 
 #: src/cli.rs
-msgid "After granting access, run setup again with --steam-access-confirmed."
-msgstr "アクセスを許可したら、--steam-access-confirmed を付けてセットアップをやり直してください。"
+msgid "After checking Steam, run setup again with --steam-access-confirmed."
+msgstr "Steamの状態を確認し、--steam-access-confirmed を付けてセットアップをやり直してください。"
 
 #: src/cli.rs
 #, rust-format
@@ -857,6 +857,14 @@ msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr "{first}と{second}は同じファイルを置き換えます。どちらか一方を選ぶか、プリセットを使ってください。"
 
 #: src/setup/shadow_profile.rs
+msgid "Multiple profiles match after the move. Restore the selection in the original game folder first."
+msgstr "移動後に一致するプロファイルが複数あります。先に元のゲームフォルダーで選択内容を復元してください。"
+
+#: src/setup/shadow_profile.rs
+msgid "Cannot identify the moved profile. Restore it in the original game folder before moving it again."
+msgstr "移動したプロファイルを特定できません。元のゲームフォルダーで復元してから、もう一度移動してください。"
+
+#: src/setup/shadow_profile.rs
 #, rust-format
 msgid "Disable {manual} in SA Mod Manager before installing {selected}."
 msgstr "{selected} をインストールする前に、SA Mod Managerで {manual} を無効にしてください。"
@@ -947,6 +955,14 @@ msgid "Start {game} from Steam. The mod manager opens first, so you can turn mod
 msgstr "Steamから{game}を起動してください。最初にModマネージャーが開くので、遊ぶ前にModをオン・オフできます。"
 
 #: src/steam/shadow.rs
+msgid "Adventure Mods cannot check whether Steam is running. Exit Steam completely before you confirm."
+msgstr "Adventure ModsではSteamが起動中かどうかを確認できません。Steamを完全に終了してから確認してください。"
+
+#: src/steam/shadow.rs
+msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
+msgstr "Adventure Modsがマネージャーのショートカットを追加できるようにSteamを終了してください。Steam Deckではデスクトップモードを使ってください。"
+
+#: src/steam/shadow.rs
 #, rust-format
 msgid "In Flatseal, give Steam read and write access to {path}."
 msgstr "Flatsealで、Steamに {path} の読み書きを許可してください。"
@@ -967,10 +983,6 @@ msgstr "Steamにサインインし、ツールからProton 10.0をインスト�
 #: src/steam/shadow.rs
 msgid "Install Proton 10.0 from Tools and exit Steam. If Proton is on another drive, use Choose Steam Folder to select that library."
 msgstr "「ツール」からProton 10.0をインストールしてSteamを終了してください。Protonが別のドライブにある場合は、「Steamフォルダーを選択」でそのライブラリを選んでください。"
-
-#: src/steam/shadow.rs
-msgid "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
-msgstr "Adventure Modsがマネージャーのショートカットを追加できるようにSteamを終了してください。Steam Deckではデスクトップモードを使ってください。"
 
 #: src/steam/shadow.rs
 msgid "Check the Steam account and manager shortcut, then try again."

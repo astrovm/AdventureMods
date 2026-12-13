@@ -217,7 +217,7 @@ pub struct SetupArgs {
     pub all_mods: bool,
     #[arg(
         long,
-        help = "Confirm that the Steam Flatpak can access the Shadow folder when the sandbox cannot check"
+        help = "Confirm that Steam has exited and can access the game when the sandbox cannot check"
     )]
     pub steam_access_confirmed: bool,
     #[arg(
@@ -536,11 +536,14 @@ fn confirm_steam_access(confirmed: bool, prompt: Option<&dyn Prompt>) -> Result<
         return Ok(());
     }
     if let Some(prompt) = prompt
-        && prompt.confirm(tr!("Did you grant Steam access to the game folder?"), false)?
+        && prompt.confirm(
+            tr!("Has Steam exited, and can it access the game folder?"),
+            false,
+        )?
     {
         return Ok(());
     }
-    let message = tr!("After granting access, run setup again with --steam-access-confirmed.");
+    let message = tr!("After checking Steam, run setup again with --steam-access-confirmed.");
     bail!("{message}")
 }
 

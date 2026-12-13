@@ -244,12 +244,21 @@ pub fn create_sadx_fixture() -> SteamFixture {
 fn write_dotnet_zip_contents(root: &Path) {
     write_file(&root.join("dotnet.exe"), b"dotnet");
     for version in ["8.0.0", "10.0.0"] {
-        for dir in [
-            "host/fxr",
-            "shared/Microsoft.NETCore.App",
-            "shared/Microsoft.WindowsDesktop.App",
+        for (dir, file) in [
+            ("host/fxr", "hostfxr.dll"),
+            ("shared/Microsoft.NETCore.App", "hostpolicy.dll"),
+            ("shared/Microsoft.NETCore.App", "coreclr.dll"),
+            ("shared/Microsoft.NETCore.App", "System.Private.CoreLib.dll"),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "PresentationFramework.dll",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "System.Windows.Forms.dll",
+            ),
         ] {
-            std::fs::create_dir_all(root.join(dir).join(version)).unwrap();
+            write_file(&root.join(dir).join(version).join(file), b"test DLL");
         }
     }
 }

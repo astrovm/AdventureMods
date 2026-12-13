@@ -111,7 +111,7 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
         ),
         ("/dl/10", ok("deck")),
     ]));
-    let run = || {
+    let run = |width: &str, height: &str| {
         let mut command = cli(home);
         command
             .args([
@@ -121,9 +121,9 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
                 "--mods",
                 "remastered-flashbacks",
                 "--width",
-                "1280",
+                width,
                 "--height",
-                "800",
+                height,
                 "--game-path",
             ])
             .arg(&alias)
@@ -148,7 +148,10 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
                 );
             }
         }
-        let result = command.output().expect("run setup");
+        command.output().expect("run setup")
+    };
+    let deck = || {
+        let result = run("1280", "800");
         assert!(
             result.status.success(),
             "{}\n{}",
@@ -156,7 +159,7 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
             String::from_utf8_lossy(&result.stderr)
         );
     };
-    run();
+    deck();
     let shortcut = steam.join("userdata/21/config/shortcuts.vdf");
     let first = fs::read(&shortcut)?;
     assert!(String::from_utf8_lossy(&first).contains("SAModManager.exe"));
@@ -193,7 +196,19 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
         saved["EnabledMods"],
         serde_json::json!(["Remastered Flashbacks"])
     );
-    run();
+    deck();
+    assert_eq!(first, fs::read(&shortcut)?);
+    // The server has no 16:9 archive. Never silently activate the Deck variant.
+    let error = run("1920", "1080");
+    assert!(
+        !error.status.success(),
+        "{}",
+        String::from_utf8_lossy(&error.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(game.join("mods/Remastered Flashbacks/image.txd"))?,
+        "16x10"
+    );
     assert_eq!(first, fs::read(&shortcut)?);
     let result = cli(home)
         .args(["restore", "--game", "shadow", "--game-path"])
