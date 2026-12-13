@@ -106,8 +106,11 @@ jobs:
       image: docker.io/library/archlinux:base
 
     steps:
-      - name: Install gettext
-        run: pacman -Syu --noconfirm --needed gettext git grep sed
+      # The base package already brings gettext, grep and sed, and -Syu
+      # updates them. Naming them again only makes pacman warn that each one
+      # is up to date.
+      - name: Update gettext and install git
+        run: pacman -Syu --noconfirm --needed git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
