@@ -1115,7 +1115,7 @@ mod tests {
     fn remote_download_size_is_unknown_when_the_lookup_fails() {
         use crate::external::test_http::{Reply, serve};
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let _guard = crate::test_env::lock();
         let logs = LogCapture::start();
         let (base, requests) = serve(|_| Reply::ok("down").status("500 Internal Server Error"));

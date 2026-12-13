@@ -413,7 +413,7 @@ esac
         dir: &Path,
         body: fn(&str, u32) -> String,
     ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (base, log) = crate::external::test_http::serve(move |request| {
             let (package, major) = request.path[1..].split_once('/').unwrap();
             crate::external::test_http::Reply::ok(body(package, major.parse().unwrap()))
@@ -602,7 +602,7 @@ esac
         drop(listener);
 
         let _lock = crate::test_env::lock();
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         for major in DOTNET_DESKTOP_MAJORS {
             unsafe {
                 std::env::set_var(format!("ADVENTURE_MODS_URL_DOTNET_RELEASES_{major}"), &url)
@@ -632,7 +632,7 @@ esac
         }
 
         let _lock = crate::test_env::lock();
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         // Microsoft reports 8.0.0 and 10.0.0 as latest, which is what is here.
         let (base, log) = crate::external::test_http::serve(|request| {
             let version = if request.path.contains("/8") {
@@ -697,7 +697,7 @@ esac
     #[test]
     fn latest_dotnet_version_reads_microsoft_release_metadata() {
         let _lock = crate::test_env::lock();
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (base, _) = crate::external::test_http::serve(|request| {
             use crate::external::test_http::Reply;
             match request.path.as_str() {

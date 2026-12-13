@@ -57,7 +57,11 @@
           "path": "..",
           "skip": [".flatpak-builder", "appimage-build", "build", "target"]
         },
-        "flatpak/cargo-sources.json"
+        "flatpak/cargo-sources.json",
+        {
+          "type": "shell",
+          "commands": ["mv cargo/config cargo/config.toml"]
+        }
       ]
     }
   ]

@@ -296,7 +296,7 @@ impl DownloadEnv {
     fn new() -> Self {
         use std::os::unix::fs::PermissionsExt;
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let lock = crate::test_env::lock();
         let dir = tempfile::tempdir().unwrap();
         // Puts the archive's text into a mod.ini inside a mod folder.

@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn backdrops_are_small_and_need_a_bundled_image() {
         let backdrop = decode_backdrop(cover_resource(GameKind::SA2)).unwrap();
-        assert_eq!(backdrop.size[0], 160);
+        assert_eq!(backdrop.width(), 160);
         assert!(decode_backdrop("/missing.jpg").is_err());
     }
 
@@ -399,13 +399,13 @@ mod tests {
     #[test]
     fn large_screenshots_are_shrunk_when_decoded() {
         let image = decode(WIDE_SCREENSHOT).unwrap();
-        assert_eq!(image.size[0], MAX_WIDTH as usize);
-        assert!(image.size[1] > 0);
+        assert_eq!(image.width(), MAX_WIDTH as usize);
+        assert!(image.height() > 0);
         // A narrower one keeps its size.
-        assert_eq!(decode(SCREENSHOT).unwrap().size[0], 1024);
+        assert_eq!(decode(SCREENSHOT).unwrap().width(), 1024);
 
         let cover = decode(cover_resource(GameKind::SA2)).unwrap();
-        assert_eq!(cover.size, [460, 215]);
+        assert_eq!(cover.resolution(), [460, 215]);
         assert!(decode("/missing.jpg").is_err());
     }
 

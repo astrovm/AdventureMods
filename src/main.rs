@@ -22,9 +22,9 @@ fn run_application(args: Vec<String>, launch_gui: fn() -> ExitCode) -> ExitCode 
 }
 
 fn run_gui() -> ExitCode {
-    // Install the ring TLS provider. If the CLI path already installed it,
+    // Install the aws-lc-rs TLS provider. If the CLI path already installed it,
     // install_default returns an error which we can safely ignore.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = tracing_subscriber::fmt::try_init();
 
     let settings = adventure_mods::setup::config::app_settings();

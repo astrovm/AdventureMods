@@ -43,7 +43,7 @@ const BROKEN_MOD: ModEntry = ModEntry {
 
 #[test]
 fn sa2_setup_overlaps_mod_downloads() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let first_url = leak_str(String::from("/files/render-fix.7z"));
@@ -162,7 +162,7 @@ fn sa2_setup_overlaps_mod_downloads() {
 
 #[test]
 fn sa2_setup_completes_against_fake_steam_install() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([
@@ -291,7 +291,7 @@ fn sa2_setup_completes_against_fake_steam_install() {
 
 #[test]
 fn sa2_setup_reports_progress_for_each_mod_and_config_generation() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([
@@ -421,7 +421,7 @@ fn sa2_setup_reports_progress_for_each_mod_and_config_generation() {
 
 #[test]
 fn sa2_setup_can_rerun_on_existing_installation() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([
@@ -541,7 +541,7 @@ fn sa2_setup_can_rerun_on_existing_installation() {
 
 #[test]
 fn sa2_setup_generates_config_for_successful_mods_even_when_another_mod_fails() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([
@@ -645,7 +645,7 @@ fn sa2_setup_generates_config_for_successful_mods_even_when_another_mod_fails() 
 
 #[test]
 fn sa2_setup_rejects_duplicate_install_targets_before_running() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([
@@ -740,7 +740,7 @@ fn sa2_setup_rejects_duplicate_install_targets_before_running() {
 
 #[test]
 fn sa2_setup_stops_when_download_progress_callback_errors() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _env_lock = env_lock();
     let fixture = create_sa2_fixture();
     let server = TestServer::start(HashMap::from([

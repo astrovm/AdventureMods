@@ -11,10 +11,13 @@ else
 fi
 
 task_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-image=localhost/adventuremods-coverage:rust1.100.0
+containerfile="$task_root/scripts/coverage.Containerfile"
+# Name the image after its Containerfile, so a Rust or tool update never
+# leaves an old tag on a new image.
+image=localhost/adventuremods-coverage:$(cksum <"$containerfile" | cut -d ' ' -f 1)
 mkdir -p "$task_root/target/agent"
 nice -n 10 "$engine" build --tag "$image" \
-    --file "$task_root/scripts/coverage.Containerfile" "$task_root/scripts"
+    --file "$containerfile" "$task_root/scripts"
 
 set -- "$engine" run --rm --memory 4g --memory-swap 4g \
     --user "$(id -u):$(id -g)" \

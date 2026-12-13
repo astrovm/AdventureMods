@@ -16,7 +16,7 @@ fn gamebanana_item_dl_base_override() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     // Bind to a random port, then serve one fake GameBanana API response.
@@ -67,7 +67,7 @@ fn gamebanana_item_reports_malformed_and_empty_responses() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1287,7 +1287,7 @@ fn manager_and_loader_update_only_when_their_release_changes() {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     // Each release has its own ETag; HEAD can be made to fail like a flaky server.
@@ -1427,7 +1427,7 @@ fn install_mod_updates_changed_files_and_keeps_user_config() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     // The served file changes version once `version` is bumped.
@@ -1505,7 +1505,7 @@ fn prefetched_archives_install_without_downloading_again() {
     use crate::external::test_http::{Reply, serve};
     use std::sync::atomic::AtomicBool;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     let (base, log) = serve(|_| Reply::ok("Name=Prefetched"));
@@ -1575,7 +1575,7 @@ fn install_uses_the_prefetched_archive_without_asking_gamebanana_again() {
     use crate::external::test_http::{Reply, serve};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     // The API answers once, then fails, as if rate limited.
@@ -1654,7 +1654,7 @@ fn install_uses_the_prefetched_archive_without_asking_gamebanana_again() {
 fn install_mod_reuses_cached_archive_and_drops_broken_ones() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     let (base, log) = serve(|_| Reply::ok("broken"));
@@ -1745,7 +1745,7 @@ fn installed_mod_is_current_by_url_and_validator() {
 fn mod_download_size_and_installed_state() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     let (base, _) = serve(|request| {
@@ -1804,7 +1804,7 @@ fn steam_config_status_reports_missing_prefix() {
 fn install_mod_keeps_installed_copy_when_update_checks_fail() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1853,7 +1853,7 @@ fn install_mod_keeps_installed_copy_when_update_checks_fail() {
 fn install_mod_replaces_incomplete_install() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     let (base, _) = serve(|_| Reply::ok("Name=Fresh"));
@@ -1887,7 +1887,7 @@ fn install_mod_forwards_download_progress_to_callback() {
     use crate::external::test_http::{Reply, serve};
     use std::sync::{Arc, Mutex};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     let body = "Name=Progress Mod";
@@ -1972,7 +1972,7 @@ fn gamebanana_item_urls_default_to_gamebanana() {
 fn gamebanana_item_reports_api_errors() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
     let (base, _) = serve(|_| Reply::ok("down").status("503 Service Unavailable"));
     unsafe {
@@ -2038,7 +2038,7 @@ fn install_empty_7zz(dir: &std::path::Path) -> std::path::PathBuf {
 fn manager_release_without_the_manager_is_rejected() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
     let (base, _) = serve(|_| Reply::ok("not a manager release"));
     let tmp = tempfile::tempdir().unwrap();
@@ -2138,7 +2138,7 @@ fn install_loader_dll_reports_copy_and_backup_failures() {
 fn install_mod_without_a_progress_callback_downloads_and_installs() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
     let (base, _) = serve(|_| Reply::ok("Name=Quiet Mod"));
     let url: &'static str = Box::leak(format!("{base}/quiet.7z").into_boxed_str());
@@ -2197,7 +2197,7 @@ fn install_mod_fails_when_a_new_mod_cannot_be_looked_up() {
 fn install_mod_passes_through_archives_with_their_own_folder() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
     let (base, _) = serve(|_| Reply::ok("Name=Own Folder\nUpdateUrl=https://example.test\n"));
     let url: &'static str = Box::leak(format!("{base}/own-folder.7z").into_boxed_str());
@@ -2235,7 +2235,7 @@ fn prefetched_archives_survive_a_crashed_installer_thread() {
     use crate::external::test_http::{Reply, serve};
     use std::sync::atomic::AtomicBool;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
     let (base, log) = serve(|_| Reply::ok("Name=After Crash"));
     let url: &'static str = Box::leak(format!("{base}/after-crash.7z").into_boxed_str());
@@ -2288,7 +2288,7 @@ fn prefetched_archives_survive_a_crashed_installer_thread() {
 fn sources_without_a_version_tag_count_as_current() {
     use crate::external::test_http::{Reply, serve};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // No ETag or Last-Modified header.
     let (base, _) = serve(|_| Reply::ok("untagged"));
     let url = format!("{base}/untagged.7z");
@@ -2309,7 +2309,7 @@ fn sources_without_a_version_tag_count_as_current() {
 
 #[test]
 fn source_records_log_unreadable_versions_and_write_failures() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let capture = crate::test_log::LogCapture::start();
     let tmp = tempfile::tempdir().unwrap();
     let unreachable = "http://127.0.0.1:9/manager.zip";
@@ -2481,7 +2481,7 @@ fn install_mod_gives_new_and_kept_mods_our_settings_once() {
     use crate::external::test_http::{Reply, serve};
     use std::os::unix::fs::PermissionsExt;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _guard = crate::test_env::lock();
 
     let (base, _log) = serve(|_| Reply::ok("Name=HUD Plus").header("ETag", "\"v1\""));

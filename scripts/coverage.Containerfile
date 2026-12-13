@@ -1,4 +1,4 @@
-FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:6014030547c3168bb80e700b7aaf653fbb92e5ac1e2712c49a1c9ec1beea49d8
+FROM docker.io/library/rust:1.100.1-slim-trixie@sha256:6a8589f7477584a6dc4e8a573a3469fd8ce973e6c8124089da5bf37820d1c780
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -13,11 +13,11 @@ RUN case "$(uname -m)" in \
       x86_64) \
         target=x86_64-unknown-linux-gnu; \
         cov_sha=b3f68e625481fed9b16444174f3fa5ebcdbde4a1878803a35eabe2dcefcdc41a; \
-        nextest_sha=1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4 ;; \
+        nextest_sha=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a ;; \
       aarch64) \
         target=aarch64-unknown-linux-gnu; \
         cov_sha=abf5f13c1520f8756d2192bfaaeadb0208f5b7eaa8cadc15bf847befa42b7360; \
-        nextest_sha=3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd ;; \
+        nextest_sha=ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07 ;; \
       *) echo 'Unsupported container architecture' >&2; exit 1 ;; \
     esac \
     && curl --fail --location --silent --show-error \
@@ -26,7 +26,7 @@ RUN case "$(uname -m)" in \
     && echo "$cov_sha  /tmp/cov.tar.gz" | sha256sum --check - \
     && tar -xzf /tmp/cov.tar.gz -C /usr/local/cargo/bin cargo-llvm-cov \
     && curl --fail --location --silent --show-error \
-       "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/cargo-nextest-0.9.151-${target}.tar.gz" \
+       "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-${target}.tar.gz" \
        --output /tmp/nextest.tar.gz \
     && echo "$nextest_sha  /tmp/nextest.tar.gz" | sha256sum --check - \
     && tar -xzf /tmp/nextest.tar.gz -C /usr/local/cargo/bin cargo-nextest \
