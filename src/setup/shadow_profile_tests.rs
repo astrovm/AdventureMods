@@ -102,6 +102,10 @@ fn fresh_setup_matches_manager_139_and_restore_disables_only_managed_mods() -> R
     edited["ModsList"] = json!(["New user mod", "High-Res", "ui-fixes", "Inactive"]);
     fs::write(dir.join("Default.json"), edited.to_string())?;
     fs::create_dir_all(game.path().join("mods/High-Res/save"))?;
+    fs::write(
+        game.path().join("mods/High-Res/.adventure-mods-source"),
+        "url=https://fixture.test/hi\nfolder=High-Res\n",
+    )?;
     let save = game.path().join("mods/High-Res/save/progress.bin");
     fs::write(&save, "progress")?;
     assert!(restore(game.path())?);
@@ -393,6 +397,8 @@ fn index_changed_by_another_writer_aborts_restore_without_partial_edits() -> Res
     assert!(is_managed(game.path()));
     assert_eq!(fs::read(&manager)?, b"independent");
     assert_eq!(fs::read(dir.join("Default.json"))?, original);
+    fs::remove_file(manager)?;
+    assert!(restore(game.path())?);
     Ok(())
 }
 
@@ -407,6 +413,7 @@ proptest::proptest! {
             mods_list: entries.iter().rev().map(|&i| names[usize::from(i)].to_owned()).collect(),
         };
         let original = super::Original {
+            file: super::ProfileId { inode: 42, created: None },
             mods: mods.clone(),
             catalog: CATALOG.iter().map(|s| s.to_string()).collect(),
         };
@@ -575,5 +582,49 @@ fn a_profile_keeps_its_permissions_and_read_only_files_block_the_edit() -> Resul
     assert_eq!(profile.metadata()?.permissions().mode() & 0o777, 0o640);
     restore(game.path())?;
     assert_eq!(profile.metadata()?.permissions().mode() & 0o777, 0o640);
+    Ok(())
+}
+
+#[test]
+fn restores_a_renamed_profile_without_touching_a_reused_filename() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    let original = dir.join("Default.json");
+    fs::write(&original, r#"{"EnabledMods":["User","ui-fixes"]}"#)?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let renamed = dir.join("My run.json");
+    fs::rename(&original, &renamed)?;
+    fs::write(
+        dir.join("profiles.json"),
+        r#"{"ProfilesList":[{"Filename":"My run.json"},{"Filename":"Default.json"}]}"#,
+    )?;
+    let replacement = br#"{"EnabledMods":["Other","reloaded"]}"#;
+    fs::write(&original, replacement)?;
+    let mut edited = read(&renamed)?;
+    edited["EnabledMods"] = json!(["User", "reloaded", "Other mod"]);
+    fs::write(&renamed, edited.to_string())?;
+    apply(game.path(), &["High-Res"], CATALOG)?;
+    assert!(restore(game.path())?);
+    assert_eq!(fs::read(&original)?, replacement);
+    assert_eq!(
+        read(&renamed)?["EnabledMods"],
+        json!(["User", "ui-fixes", "Other mod"])
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_mod_with_a_catalog_folder_keeps_its_activation() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    let custom = game.path().join("mods/reloaded");
+    fs::create_dir_all(&custom)?;
+    fs::write(custom.join("mod.ini"), "Name=Personal")?;
+    let original = json!({"EnabledMods":["reloaded","User"],"ModsList":["User","reloaded"]});
+    fs::write(dir.join("Default.json"), original.to_string())?;
+    apply(game.path(), &[], CATALOG)?;
+    assert_eq!(native_profile(&dir)?, original);
+    assert!(apply(game.path(), &["reloaded"], CATALOG).is_err());
+    assert_eq!(native_profile(&dir)?, original);
+    assert!(restore(game.path())?);
+    assert_eq!(native_profile(&dir)?, original);
     Ok(())
 }

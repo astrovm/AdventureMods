@@ -11,6 +11,7 @@ const GAMEBANANA_API_BASE: &str =
 use super::steps::StepId;
 use super::{config, sa2, sadx, shadow_catalog, shadow_profile, types};
 use crate::steam::shadow;
+use crate::trf;
 pub use types::{ModEntry, ModLink, ModPreset, ModSource};
 
 /// GitHub release URL for SA Mod Manager (x64).
@@ -237,6 +238,7 @@ pub fn is_step_complete(step_id: StepId, game: &Game) -> bool {
 /// config and the Proton prefix (both can be slow to read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamConfigStatus {
+    pub(crate) client: Option<shadow::Client>,
     pub message: String,
     pub ready: bool,
     /// Setup may continue, but nothing says which Proton version the game
@@ -254,15 +256,20 @@ pub(crate) fn steam_config_status_in(game: &Game, libraries: &[PathBuf]) -> Stea
         return SteamConfigStatus {
             ready: check.is_ok(),
             version_unknown: false,
-            message: match check {
-                Ok(_) => shadow::setup_message().to_owned(),
+            message: match &check {
+                Ok(client) => match &client.access_prompt {
+                    None => shadow::setup_message().to_owned(),
+                    Some(prompt) => format!("{}\n\n{prompt}", shadow::setup_message()),
+                },
                 Err(err) => format!("{err:#}"),
             },
+            client: check.ok(),
         };
     };
     let state = proton::prefix_state(&game.path, id);
     let version_unknown = matches!(state, Ok(proton::PrefixState::UnknownProton { .. }));
     SteamConfigStatus {
+        client: None,
         message: proton::steam_config_message_for_state(game.kind.name(), &state),
         ready: proton::ensure_state_ready(game.kind.name(), state).is_ok(),
         version_unknown,
@@ -311,18 +318,18 @@ pub fn install_mod_manager(
     game_kind: GameKind,
     progress: Option<download::ProgressFn>,
 ) -> Result<()> {
-    install_mod_manager_in(game_path, game_kind, progress, &[])
+    install_mod_manager_in(game_path, game_kind, progress, None)
 }
 
 pub(crate) fn install_mod_manager_in(
     game_path: &Path,
     game_kind: GameKind,
     progress: Option<download::ProgressFn>,
-    libraries: &[PathBuf],
+    selected: Option<&shadow::Client>,
 ) -> Result<()> {
     let manager_url = sa_mod_manager_url();
     let client = (game_kind == GameKind::Shadow)
-        .then(|| shadow::check_setup(game_path, libraries))
+        .then(|| shadow::recheck(game_path, selected))
         .transpose()?;
     let manager_dir = if client.is_some() {
         let dir = shadow::manager_dir(game_path);
@@ -616,7 +623,6 @@ pub fn install_mod(
 /// What installing a mod needs: nothing (the installed copy is current) or
 /// the archive at `url`.
 enum ModArchiveNeed {
-    UserInstalled,
     Keep(std::path::PathBuf),
     Fetch {
         url: String,
@@ -630,35 +636,49 @@ fn is_shadow_mod(entry: &ModEntry) -> bool {
         .any(|m| m.slug == entry.slug)
 }
 
-/// A native Shadow install may already contain manually managed mods. Never
-/// adopt them for updates or replace a same-named folder of unknown origin.
-fn user_installed_shadow_mod(mods: &Path, entry: &ModEntry) -> Result<bool> {
-    if !is_shadow_mod(entry) {
-        return Ok(false);
+/// A folder name alone is not proof of ownership. In particular, a manual
+/// copy may be a different mod or a different aspect-ratio variant.
+pub(super) fn can_manage_shadow_mod(mods: &Path, name: &str) -> bool {
+    let dest = mods.join(name);
+    match dest.symlink_metadata() {
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) => {
+            meta.is_dir()
+                && ModSourceRecord::read(&dest)
+                    .is_some_and(|source| source.folder.as_deref() == Some(name))
+        }
     }
-    let dest = mods.join(entry.dir_name.context("Missing Shadow mod folder")?);
-    anyhow::ensure!(
-        !mods.is_symlink() && !dest.is_symlink(),
-        "Cannot install a mod through a symbolic link at {}",
-        dest.display()
-    );
-    if !dest.try_exists()? || ModSourceRecord::read(&dest).is_some() {
-        return Ok(false);
+}
+
+pub(super) fn check_shadow_destination(mods: &Path, name: &str) -> Result<()> {
+    if !can_manage_shadow_mod(mods, name) {
+        let message = trf!(
+            "Move the existing folder {path} or deselect this mod.",
+            path = mods.join(name).display()
+        );
+        anyhow::bail!("{message}");
     }
+    Ok(())
+}
+
+pub(crate) fn check_shadow_mods(game: &Path, selected: &[&ModEntry]) -> Result<()> {
+    let mods = game.join("mods");
     anyhow::ensure!(
-        mod_install_is_complete(&dest),
-        "Move the existing folder {} before installing this mod.",
-        dest.display()
+        !mods.is_symlink(),
+        "Cannot install through a linked mods folder"
     );
-    Ok(true)
+    for entry in selected {
+        check_shadow_destination(&mods, entry.dir_name.context("Missing Shadow mod folder")?)?;
+    }
+    Ok(())
 }
 
 /// Decide whether `mod_entry` must be downloaded, checking an installed copy
 /// against its source so updates are fetched and current mods are kept.
 fn mod_archive_need(game_path: &Path, mod_entry: &ModEntry) -> Result<ModArchiveNeed> {
     let mods_dir = game_path.join("mods");
-    if user_installed_shadow_mod(&mods_dir, mod_entry)? {
-        return Ok(ModArchiveNeed::UserInstalled);
+    if is_shadow_mod(mod_entry) {
+        check_shadow_mods(game_path, &[mod_entry])?;
     }
     let installed_dir = mod_entry
         .dir_name
@@ -794,7 +814,6 @@ pub fn install_mod_with_progress(
     let (url, check_remote_validator) = match take_prefetched_archive(game_path, mod_entry) {
         Some(prefetched) => prefetched,
         None => match mod_archive_need(game_path, mod_entry)? {
-            ModArchiveNeed::UserInstalled => return Ok(()),
             ModArchiveNeed::Keep(dest) => return keep_installed_mod(&dest, mod_entry),
             ModArchiveNeed::Fetch {
                 url,
@@ -821,19 +840,27 @@ pub fn install_mod_with_progress(
         let handle = is_shadow_mod(mod_entry)
             .then(|| shadow_profile::open_dir(&mods_dir))
             .transpose()?;
-        let dest = if let Some(handle) = &handle {
-            if user_installed_shadow_mod(&mods_dir, mod_entry)? {
-                return Ok(());
-            }
-            shadow_profile::directory(handle).join(dir_name)
-        } else {
-            mods_dir.join(dir_name)
-        };
         let content_root = find_mod_root(&staging_dir).unwrap_or(staging_dir.clone());
-        replace_mod_dir(&content_root, &dest)?;
-        write_default_settings(&dest, mod_entry.slug)?;
-        normalize_mod_version(&dest)?;
-        record_mod_source(&dest, &url, check_remote_validator);
+        if let Some(handle) = &handle {
+            let pinned = shadow_profile::directory(handle);
+            check_shadow_destination(&pinned, dir_name)?;
+            // Publish the source with the files. A failed metadata write must
+            // not leave a new folder indistinguishable from a manual install.
+            let source = ModSourceRecord {
+                url,
+                validator: None,
+                folder: Some(dir_name.to_owned()),
+            };
+            source.write(&content_root)?;
+            normalize_mod_version(&content_root)?;
+            replace_mod_dir(&content_root, &pinned.join(dir_name))?;
+        } else {
+            let dest = mods_dir.join(dir_name);
+            replace_mod_dir(&content_root, &dest)?;
+            write_default_settings(&dest, mod_entry.slug)?;
+            normalize_mod_version(&dest)?;
+            record_mod_source(&dest, &url, check_remote_validator);
+        }
     } else {
         let installed_dir = install_passthrough_mod(&staging_dir, &mods_dir)?;
         normalize_mod_version(&installed_dir)?;
@@ -864,6 +891,7 @@ const MAX_CACHED_ARCHIVE_AGE: std::time::Duration = std::time::Duration::from_se
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ModSourceRecord {
+    folder: Option<String>,
     url: String,
     validator: Option<String>,
 }
@@ -874,10 +902,16 @@ impl ModSourceRecord {
     }
 
     fn read_file(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return None;
+        }
         let content = std::fs::read_to_string(path).ok()?;
         let mut record = Self::default();
         for line in content.lines() {
             match line.split_once('=') {
+                Some(("folder", value)) => record.folder = Some(value.to_owned()),
                 Some(("url", value)) => record.url = value.to_owned(),
                 Some(("validator", value)) if !value.is_empty() => {
                     record.validator = Some(value.to_owned())
@@ -893,11 +927,14 @@ impl ModSourceRecord {
     }
 
     fn write_file(&self, path: &Path) -> Result<()> {
-        let content = format!(
+        let mut content = format!(
             "url={}\nvalidator={}\n",
             self.url,
             self.validator.as_deref().unwrap_or_default()
         );
+        if let Some(folder) = &self.folder {
+            content.push_str(&format!("folder={folder}\n"));
+        }
         write_metadata(path, &content)
     }
 }
@@ -938,6 +975,7 @@ fn record_mod_source(mod_dir: &Path, url: &str, check_validator: bool) {
         None
     };
     let record = ModSourceRecord {
+        folder: None,
         url: url.to_owned(),
         validator,
     };
@@ -982,6 +1020,7 @@ fn record_component_source(record_path: &Path, url: &str) {
         None
     });
     let record = ModSourceRecord {
+        folder: None,
         url: url.to_owned(),
         validator,
     };

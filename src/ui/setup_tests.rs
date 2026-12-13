@@ -15,7 +15,7 @@ fn marker(path: &Path, name: &str) -> bool {
     path.join(name).exists()
 }
 
-fn fake_runtimes(path: &Path, _kind: GameKind) -> anyhow::Result<()> {
+fn fake_runtimes(path: &Path, _kind: GameKind, _: Option<&shadow::Client>) -> anyhow::Result<()> {
     if marker(path, "panic-dotnet") {
         panic!("runtime installer exploded");
     }
@@ -36,7 +36,12 @@ fn fake_convert(path: &Path, progress: Option<ProgressFn>) -> anyhow::Result<()>
     Ok(())
 }
 
-fn fake_manager(path: &Path, _kind: GameKind, progress: Option<ProgressFn>) -> anyhow::Result<()> {
+fn fake_manager(
+    path: &Path,
+    _kind: GameKind,
+    progress: Option<ProgressFn>,
+    _: Option<&shadow::Client>,
+) -> anyhow::Result<()> {
     if let Some(progress) = progress
         && !marker(path, "quiet-manager")
     {
@@ -132,13 +137,14 @@ fn fake_prefetch(
     let _ = std::fs::write(path.join("prefetched"), mods.len().to_string());
 }
 
-fn fake_steam_status(game: &Game) -> SteamConfigStatus {
+fn fake_steam_status(game: &Game, _: &[PathBuf]) -> SteamConfigStatus {
     if marker(&game.path, "panic-steam") {
         panic!("steam config exploded");
     }
     let version_unknown = marker(&game.path, "proton-unknown");
     let ready = version_unknown || marker(&game.path, "proton-ready");
     SteamConfigStatus {
+        client: None,
         message: if marker(&game.path, "quiet-steam") {
             String::new()
         } else {
@@ -1657,6 +1663,7 @@ fn the_secondary_and_next_buttons_recover_from_panics() {
     std::fs::write(dir.path().join("panic-steam"), "").unwrap();
     setup.error = None;
     setup.steam_status = Some(SteamConfigStatus {
+        client: None,
         message: "Ready".into(),
         ready: true,
         version_unknown: false,
@@ -1908,4 +1915,60 @@ fn controller_start_does_not_install_behind_an_open_preset_picker() {
     assert!(!view.state().flow.busy());
     press(&mut view, "Original Enhanced");
     assert_eq!(view.state().flow.matching_preset(), Some(1));
+}
+
+#[test]
+fn shadow_manual_folder_conflict_stops_before_the_first_install_step() -> anyhow::Result<()> {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    press(&mut view, "Continue");
+    std::fs::create_dir_all(dir.path().join("mods/reloaded"))?;
+    press(&mut view, "Install");
+    let flow = &view.state().flow;
+    assert!(
+        flow.error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("reloaded"))
+    );
+    assert!(!flow.busy());
+    assert!(!dir.path().join("prefetched").exists());
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    Ok(())
+}
+
+#[test]
+fn shadow_sandbox_prompts_for_the_exact_steam_grant_before_setup() -> anyhow::Result<()> {
+    use crate::test_env::set_var;
+    use std::fs;
+    let game = game_dir(&[]);
+    fs::write(game.path().join("ShadowRecomp"), b"\x7fELF")?;
+    let steam = game
+        .path()
+        .join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "stub")?;
+    fs::create_dir_all(steam.join("config"))?;
+    fs::create_dir_all(steam.join("userdata/42"))?;
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let mut tasks = work();
+    tasks.steam_config_status = common::steam_config_status_in;
+    let mut setup = flow(GameKind::Shadow, game.path(), tasks);
+    setup.recheck_steam(steam);
+    let _lock = crate::test_env::lock();
+    let previous = std::env::var_os("PATH");
+    set_var("PATH", Some(game.path()));
+    let label = setup.pad_next_label();
+    let message = setup.steam_status().message.clone();
+    let mut view = harness(setup);
+    press(&mut view, "Confirm Access");
+    set_var("PATH", previous);
+    assert_eq!(label, Some("Confirm Access"));
+    assert!(message.contains("Flatseal"));
+    assert!(message.contains(&game.path().display().to_string()));
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    Ok(())
 }

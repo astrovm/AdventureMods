@@ -54,11 +54,21 @@ It works with a controller too, so you can use it from the couch or in Steam Dec
 ### Shadow Recompiled
 
 1. Sign in to the Steam account you want to use. Exit Steam completely so it can read the new shortcut when it starts again. On Steam Deck, do this in **Desktop Mode**.
-2. Open Adventure Mods and select **Shadow Recompiled**. Select **Choose Folder** for a custom location. Choose the folder containing the Linux executable `ShadowRecomp`.
+2. Open Adventure Mods and select **Shadow Recompiled**. For a custom location, select **Choose Folder** and choose the folder containing the actual Linux executable `ShadowRecomp`. A folder containing only a link to the executable will not work.
 3. For the Flatpak game, select **Choose Flatpak Folder** if needed. Grant access to `~/.var/app/io.github.foxworkshop.shadowrecomp/data`. Adventure Mods remembers the folder.
 4. Select **Set Up**. If you have more than one Steam installation or need to grant access, select **Choose Steam Folder**. Choose the Steam folder that contains `config` and `userdata`.
-5. Select **Continue**, choose a preset or individual mods, then select **Install**. The game keeps its own language and display settings.
-6. Start the game directly or select **Open Manager**. In Steam, the shortcut opens SA Mod Manager under Proton 10.0. Use **Save & Play** to apply changes and start the game.
+5. Select **Continue**, choose a preset or individual mods, then select **Install**. If you see **Confirm Access**, first check the Steam Flatpak permissions below. The game keeps its own language and display settings.
+6. Start the game directly or select **Open Manager**. In Steam, the shortcut opens SA Mod Manager under Proton 10.0. If Adventure Mods cannot open the selected Steam client, open the shortcut from that client's library. Use **Save & Play** to apply changes and start the native game.
+
+#### If Steam is a Flatpak
+
+Steam and Adventure Mods need separate access to the game. Exit Steam. In [Flatseal](https://flathub.org/apps/com.github.tchx84.Flatseal), select **Steam** → **Filesystem** → **Other files**. Grant only the folders for the copy you use.
+
+1. For a native game, give Steam read and write access to the game folder, for example `~/Games/ShadowRecomp`.
+2. For a Flatpak game, give Steam read and write access to `~/.var/app/io.github.foxworkshop.shadowrecomp/data`. SA Mod Manager also checks for the game binary. Add `~/.local/share/flatpak/app/io.github.foxworkshop.shadowrecomp:ro` for a user installation or `/var/lib/flatpak/app/io.github.foxworkshop.shadowrecomp:ro` for a system installation. Run `flatpak info --show-location io.github.foxworkshop.shadowrecomp` to see which one you have.
+3. Return to Adventure Mods. Select **Check Again**. If the sandbox cannot check the grant, select **Confirm Access** after you set it. To play a Flatpak game, use **Save** in the manager and open Shadow Recompiled from the desktop.
+
+#### Choose mods
 
 | Preset | Included mods |
 | --- | --- |
@@ -68,7 +78,9 @@ It works with a controller too, so you can use it from the couch or in Steam Dec
 
 You can add [Adventure Camera](https://gamebanana.com/mods/742645) and [Shadow Retranslated](https://gamebanana.com/mods/745724) to **Original Enhanced**. Choosing a mod turns off conflicting mods. Remastered Flashbacks uses the closest available screen ratio, including 16:10 on Steam Deck.
 
-The native and Flatpak games have separate shortcuts. If you move the game, rename the old shortcut in Steam before you set up the new folder. Adventure Mods does not overwrite conflicting shortcuts. It also keeps mods you installed manually. Update those copies in SA Mod Manager.
+The native and Flatpak games have separate shortcuts. If you move the game, rename the old shortcut in Steam before you set up the new folder. Adventure Mods does not overwrite conflicting shortcuts.
+
+Adventure Mods leaves manual mods and their activation alone. If a manual mod uses a folder needed by the selection, deselect the mod in Adventure Mods or move the manual copy out of `mods` first.
 
 Close SA Mod Manager before changing the selection in Adventure Mods. **Restore** returns the catalog mods to their previous state in each profile you changed. It keeps personal mods, downloads, the manager and its Steam shortcut. The native executable stays in place.
 
@@ -131,8 +143,11 @@ Use these with `setup` for scripting. When game, path or mod selection is left o
 | `--width`, `--height`        | Set resolution or choose the Flashbacks variant             |
 | `--libraryfolders-vdf /path` | Use a specific `libraryfolders.vdf` file     |
 | `--steam-library /path`      | Add a Steam library or select the Steam client folder for Shadow |
+| `--steam-access-confirmed`   | Confirm a Steam Flatpak folder grant when Adventure Mods cannot check it |
 
-For Shadow Recompiled, use `--game-path` to choose between installations. If you use both Flatpaks, grant access once with **Choose Flatpak Folder**. You can also grant access for one command.
+For Shadow Recompiled, use `--game-path` to choose between installations. If Proton 10 is in another library, repeat `--steam-library` with that library's path. Steam must list the library in `libraryfolders.vdf`.
+
+If Adventure Mods and the game are both Flatpaks, grant Adventure Mods access once with **Choose Flatpak Folder**. You can also grant access for one command. For the Steam Flatpak, [grant Steam access separately](#if-steam-is-a-flatpak). The confirmation flag does not change permissions or bypass a failed access check.
 
 ```sh
 flatpak run --filesystem="$HOME/.var/app/io.github.foxworkshop.shadowrecomp/data" \

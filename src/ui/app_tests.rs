@@ -81,6 +81,7 @@ impl Fixture {
         let folder = self.folder.clone();
         Services {
             open_uri: Rc::new(move |uri| opened.borrow_mut().push(uri.to_owned())),
+            open_manager: |root, id| std::fs::write(root.join("opened"), id.to_string()),
             pick_folder: Rc::new(move |_| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 tx.send(folder.borrow().clone()).unwrap();
@@ -1314,5 +1315,95 @@ fn shadow_grant_finishes_even_when_the_setup_view_has_closed() -> anyhow::Result
     app.folder_chosen(&FolderRequest::ShadowSteam, Some(steam.clone()));
     assert_eq!(app.extra_library_paths, [steam]);
     assert!(app.setup.is_none());
+    Ok(())
+}
+
+#[test]
+fn shadow_folder_picker_ignores_setup_shortcuts_even_with_a_ready_client() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let game = fixture.library.join("My Shadow");
+    std::fs::create_dir_all(&game)?;
+    std::fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    std::fs::write(game.join("proton-ready"), "")?;
+    let mut view = fixture.harness();
+    run_until(&mut view, "scan", scanned);
+    press(&mut view, "Shadow Recompiled");
+    *fixture.folder.borrow_mut() = Some(game);
+    press(&mut view, "Choose Folder");
+    run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
+    let (_answer, receiver) = std::sync::mpsc::channel();
+    let app = view.state_mut();
+    app.granting = Some((FolderRequest::ShadowSteam, receiver));
+    app.pad_presses.extend([PadButton::Start, PadButton::Start]);
+    app.handle_pad_presses();
+    assert!(app.pad_presses.is_empty());
+    let setup = app.setup.as_mut().expect("setup");
+    assert_eq!(setup.pad_next_label(), Some("Continue"));
+    assert!(!setup.busy());
+    Ok(())
+}
+
+#[test]
+fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let game = fixture.library.join("My Shadow");
+    let steam = fixture.library.join("Selected Steam");
+    std::fs::create_dir_all(steam.join("config"))?;
+    std::fs::create_dir_all(steam.join("userdata/42"))?;
+    std::fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    std::fs::create_dir_all(&bin)?;
+    std::fs::write(bin.join("wine64"), "fake")?;
+    std::fs::create_dir_all(&game)?;
+    std::fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let mut services = fixture.services();
+    services.setup.steam_config_status = crate::setup::common::steam_config_status_in;
+    services.setup.install_runtimes = |_, _, client| {
+        let root = &client.expect("validated Steam folder for runtimes").root;
+        std::fs::write(root.join("dotnet"), "installed")?;
+        Ok(())
+    };
+    services.setup.install_mod_manager = |_, _, _, client| {
+        let root = &client.expect("same Steam folder for manager").root;
+        std::fs::write(root.join("manager"), "installed")?;
+        Ok(())
+    };
+    let mut view = harness(AdventureModsApp::new(services, None));
+    run_until(&mut view, "scan", scanned);
+    press(&mut view, "Shadow Recompiled");
+    *fixture.folder.borrow_mut() = Some(game.clone());
+    press(&mut view, "Choose Folder");
+    run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
+    view.state_mut()
+        .folder_chosen(&FolderRequest::ShadowSteam, Some(steam.clone()));
+    let setup = view.state_mut().setup.as_mut().expect("setup");
+    assert_eq!(setup.pad_next_label(), Some("Continue"));
+    view.run_steps(3);
+    press(&mut view, "Continue");
+    press(&mut view, "Install");
+    run_until(&mut view, "launch", |app| {
+        app.setup
+            .as_ref()
+            .is_some_and(|flow| flow.pad_action_label() == Some("Open Manager"))
+    });
+    assert!(steam.join("dotnet").is_file());
+    assert!(steam.join("manager").is_file());
+    press(&mut view, "Open Manager");
+    assert!(fixture.opened.borrow().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(steam.join("opened"))?,
+        shadow::launch_id(&game)?.to_string()
+    );
+    view.state_mut().services.open_manager = |_, _| Err(std::io::Error::other("unavailable"));
+    press(&mut view, "Open Manager");
+    assert!(
+        view.state()
+            .status
+            .as_ref()
+            .is_some_and(|(text, error)| *error && text.contains("Selected Steam"))
+    );
     Ok(())
 }

@@ -79,6 +79,14 @@ msgid "Setup complete!"
 msgstr "Einrichtung abgeschlossen!"
 
 #: src/cli.rs
+msgid "Did you grant Steam access to the game folder?"
+msgstr "Hast du Steam Zugriff auf den Spielordner gegeben?"
+
+#: src/cli.rs
+msgid "After granting access, run setup again with --steam-access-confirmed."
+msgstr "Starte die Einrichtung nach der Freigabe erneut mit --steam-access-confirmed."
+
+#: src/cli.rs
 #, rust-format
 msgid "Step {index}/{total}: {label}"
 msgstr "Schritt {index}/{total}: {label}"
@@ -361,6 +369,11 @@ msgstr "Öffne in Steam Eigenschaften → Kompatibilität von {game} und erzwing
 #, rust-format
 msgid "Could not open the window: {error}"
 msgstr "Das Fenster konnte nicht geöffnet werden: {error}"
+
+#: src/setup/common.rs
+#, rust-format
+msgid "Move the existing folder {path} or deselect this mod."
+msgstr "Verschiebe den vorhandenen Ordner {path} oder wähle diese Mod ab."
 
 #: src/setup/config.rs
 #, rust-format
@@ -929,6 +942,20 @@ msgid "Start {game} from Steam. The mod manager opens first, so you can turn mod
 msgstr "Starte {game} aus Steam. Zuerst öffnet sich der Mod-Manager, damit du vor dem Spielen Mods ein- oder ausschalten kannst."
 
 #: src/steam/shadow.rs
+#, rust-format
+msgid "In Flatseal, give Steam read and write access to {path}."
+msgstr "Gib Steam in Flatseal Lese- und Schreibzugriff auf {path}."
+
+#: src/steam/shadow.rs
+msgid "Also allow Steam to read the Shadow Recompiled Flatpak installation folder."
+msgstr "Erlaube Steam auch, den Installationsordner des Flatpaks von Shadow Recompiled zu lesen."
+
+#: src/steam/shadow.rs
+#, rust-format
+msgid "In Flatseal, give Steam read access to {path}."
+msgstr "Gib Steam in Flatseal Lesezugriff auf {path}."
+
+#: src/steam/shadow.rs
 msgid "Sign in to Steam, install Proton 10.0 from Tools, then exit Steam."
 msgstr "Melde dich bei Steam an, installiere Proton 10.0 unter Tools und beende Steam."
 
@@ -947,6 +974,10 @@ msgstr "Prüfe das Steam-Konto und die Verknüpfung zum Manager und versuche es 
 #: src/steam/shadow.rs
 msgid "Multiple Steam installations found. Use Choose Steam Folder or --steam-library to select one."
 msgstr "Mehrere Steam-Installationen gefunden. Wähle eine mit „Steam-Ordner wählen“ oder --steam-library aus."
+
+#: src/steam/shadow.rs
+msgid "The Steam account or game folder changed. Start setup again."
+msgstr "Das Steam-Konto oder der Spielordner hat sich geändert. Starte die Einrichtung erneut."
 
 #: src/steam/shadow.rs
 #, rust-format
@@ -988,6 +1019,11 @@ msgstr "{game} wurde wiederhergestellt."
 #, rust-format
 msgid "Could not restore {game}: {error}"
 msgstr "{game} konnte nicht wiederhergestellt werden: {error}"
+
+#: src/ui/app.rs
+#, rust-format
+msgid "Open SA Mod Manager from the Steam library at {path}."
+msgstr "Öffne SA Mod Manager über die Steam-Bibliothek unter {path}."
 
 #: src/ui/app.rs
 msgid "About"
@@ -1197,6 +1233,10 @@ msgstr "Downloads werden abgeschlossen …"
 #: src/ui/setup.rs
 msgid "Try Again"
 msgstr "Erneut versuchen"
+
+#: src/ui/setup.rs
+msgid "Confirm Access"
+msgstr "Zugriff bestätigen"
 
 #: src/ui/setup.rs
 msgid "Continue"

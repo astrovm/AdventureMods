@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow, ensure};
 
 use super::game::{Game, GameKind};
 use super::{library, shortcut};
-use crate::external::proton;
+use crate::external::{proton, runtime_installer};
 use crate::setup::config;
 use crate::{tr, trf};
 
@@ -26,7 +26,8 @@ pub fn is_install(path: &Path) -> bool {
     }
     let executable = path.join("ShadowRecomp");
     let mut magic = [0; 4];
-    executable.is_file()
+    !executable.is_symlink()
+        && executable.is_file()
         && File::open(executable)
             .and_then(|mut file| file.read_exact(&mut magic))
             .is_ok()
@@ -77,17 +78,100 @@ fn steam_running(root: &Path) -> bool {
 
 pub(crate) const STEAM_FOLDER: &str = "shadow-steam-folder";
 
-#[derive(Debug)]
+/// Keep the inspected client, user and prefix together across downloads.
+/// Do not resolve the selection again from mutable app preferences.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Client {
     pub root: PathBuf,
     pub registered: bool,
+    pub access_prompt: Option<String>,
+    pub prefix: PathBuf,
+    user: PathBuf,
+    grants: Vec<PathBuf>,
 }
 
 pub(crate) fn is_client(root: &Path) -> bool {
     root.join("config/config.vdf").is_file() && root.join("userdata").is_dir()
 }
 
-fn steam_root(roots: impl IntoIterator<Item = PathBuf>, manager: &Path) -> Result<Client> {
+pub(crate) fn flatpak_steam(root: &Path) -> bool {
+    host_path(root).ends_with(".var/app/com.valvesoftware.Steam/.local/share/Steam")
+}
+
+const STEAM_ID: &str = "com.valvesoftware.Steam";
+const GAME_ID: &str = "io.github.foxworkshop.shadowrecomp";
+
+fn flatpak_info(args: &[&str], app: &str) -> Option<String> {
+    let output = std::process::Command::new("flatpak")
+        .arg("info")
+        .args(args)
+        .arg(app)
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// A grant to Adventure Mods does not grant Steam access. Check the effective
+/// permissions on the host. Inside a sandbox without flatpak(1), request
+/// confirmation for this particular installation, never a global override.
+fn steam_access(game: &Path) -> Result<Option<String>> {
+    let game = host_path(game);
+    let mut message = trf!(
+        "In Flatseal, give Steam read and write access to {path}.",
+        path = game.display()
+    );
+    let path = game.to_string_lossy();
+    let access = flatpak_info(&["--file-access", &path], STEAM_ID);
+    let mut known = match access.as_deref() {
+        Some("hidden" | "read-only") => anyhow::bail!("{message}"),
+        other => other == Some("read-write"),
+    };
+    if game.ends_with(FLATPAK_DATA) {
+        // SA Mod Manager recognizes this game by checking the Flatpak
+        // installation as well as the writable data folder.
+        let location = flatpak_info(&["--show-location"], GAME_ID);
+        let installation = location
+            .as_deref()
+            .and_then(|s| Path::new(s).ancestors().nth(3));
+        let Some(dir) = installation.filter(|dir| dir.ends_with(GAME_ID)) else {
+            message.push(' ');
+            message.push_str(tr!(
+                "Also allow Steam to read the Shadow Recompiled Flatpak installation folder."
+            ));
+            return Ok(Some(message));
+        };
+        let binary = dir.join("current/active/files/bin/ShadowRecomp");
+        match flatpak_info(&["--file-access", &binary.to_string_lossy()], STEAM_ID).as_deref() {
+            Some("hidden") => anyhow::bail!(
+                "{}",
+                trf!(
+                    "In Flatseal, give Steam read access to {path}.",
+                    path = dir.display()
+                )
+            ),
+            Some("read-write" | "read-only") => {}
+            _ => {
+                message.push(' ');
+                message.push_str(&trf!(
+                    "In Flatseal, give Steam read access to {path}.",
+                    path = dir.display()
+                ));
+                known = false;
+            }
+        }
+    }
+    Ok((!known).then_some(message))
+}
+
+fn steam_root(
+    roots: impl IntoIterator<Item = PathBuf>,
+    game: &Path,
+    grants: &[PathBuf],
+) -> Result<Client> {
+    let manager = &manager_exe(game);
     let mut seen = HashSet::new();
     let mut selected = None;
     let mut error = anyhow!(tr!(
@@ -97,7 +181,8 @@ fn steam_root(roots: impl IntoIterator<Item = PathBuf>, manager: &Path) -> Resul
         if !is_client(&root) || !seen.insert(host_path(&root)) {
             continue;
         }
-        if !proton::has_proton_10(&root) {
+        let root = library::try_canonicalize(&root);
+        if !proton::has_proton_10(&root, grants) {
             error = anyhow!(tr!(
                 "Install Proton 10.0 from Tools in your Steam library, then exit Steam."
             ));
@@ -110,7 +195,7 @@ fn steam_root(roots: impl IntoIterator<Item = PathBuf>, manager: &Path) -> Resul
                 "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
             )
         );
-        let registered = match shortcut::validate(&root, manager) {
+        let (user, registered) = match shortcut::validate(&root, manager) {
             Ok(registered) => registered,
             Err(err) => {
                 error = err.context(tr!(
@@ -119,6 +204,17 @@ fn steam_root(roots: impl IntoIterator<Item = PathBuf>, manager: &Path) -> Resul
                 continue;
             }
         };
+        let access_prompt = if flatpak_steam(&root) {
+            match steam_access(game) {
+                Ok(prompt) => prompt,
+                Err(err) => {
+                    error = err;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         ensure!(
             selected.is_none(),
             "{}",
@@ -126,28 +222,55 @@ fn steam_root(roots: impl IntoIterator<Item = PathBuf>, manager: &Path) -> Resul
                 "Multiple Steam installations found. Use Choose Steam Folder or --steam-library to select one."
             )
         );
-        selected = Some(Client { root, registered });
+        let id = shortcut::app_id(manager)?;
+        let prefix = root.join("steamapps/compatdata").join(id.to_string());
+        runtime_installer::validate_prefix(&root, &prefix)?;
+        selected = Some(Client {
+            access_prompt,
+            root,
+            user,
+            registered,
+            prefix,
+            grants: grants.to_vec(),
+        });
     }
     selected.ok_or(error)
 }
 
 /// A folder explicitly selected for Shadow takes precedence over auto-detection.
 /// Portal grants for Steam may be the only usable path in a confined app.
-fn clients(explicit: &[PathBuf]) -> Vec<PathBuf> {
-    if !explicit.is_empty() {
-        return explicit.to_vec();
-    }
+pub(crate) fn check_setup(game: &Path, explicit: &[PathBuf]) -> Result<Client> {
+    check_game(game)?;
     let settings = config::app_settings();
-    if let Some(path) = settings.as_ref().and_then(|s| s.string(STEAM_FOLDER)) {
-        return vec![path.into()];
-    }
-    let mut roots = config::load_extra_library_paths(settings.as_ref());
-    roots.retain(|path| path.join("steamapps").is_dir());
-    roots.extend(library::steam_roots());
-    roots
+    let mut grants = config::load_extra_library_paths(settings.as_ref());
+    let roots = if !explicit.is_empty() {
+        grants.extend_from_slice(explicit);
+        explicit.to_vec()
+    } else if let Some(path) = settings.as_ref().and_then(|s| s.string(STEAM_FOLDER)) {
+        vec![path.into()]
+    } else {
+        let mut roots = grants.clone();
+        roots.extend(library::steam_roots());
+        roots
+    };
+    steam_root(roots, game, &grants)
 }
 
-pub(crate) fn check_setup(game: &Path, explicit: &[PathBuf]) -> Result<Client> {
+pub(crate) fn recheck(game: &Path, selected: Option<&Client>) -> Result<Client> {
+    let Some(prior) = selected else {
+        return check_setup(game, &[]);
+    };
+    check_game(game)?;
+    let current = steam_root([prior.root.clone()], game, &prior.grants)?;
+    ensure!(
+        current.user == prior.user && current.prefix == prior.prefix,
+        "{}",
+        tr!("The Steam account or game folder changed. Start setup again.")
+    );
+    Ok(current)
+}
+
+fn check_game(game: &Path) -> Result<()> {
     ensure!(is_install(game), "{}", folder_hint());
     let manager = manager_dir(game);
     for path in [
@@ -168,8 +291,7 @@ pub(crate) fn check_setup(game: &Path, explicit: &[PathBuf]) -> Result<Client> {
             )
         );
     }
-    crate::setup::shadow_profile::validate(game)?;
-    steam_root(clients(explicit), &manager_exe(game))
+    crate::setup::shadow_profile::validate(game)
 }
 
 pub fn folder_hint() -> &'static str {
@@ -186,12 +308,6 @@ pub fn finish_message() -> &'static str {
     tr!("Open SA Mod Manager in Steam to change mods, or start Shadow Recompiled directly.")
 }
 
-pub(crate) fn compat_data(game: &Path, explicit: &[PathBuf]) -> Result<PathBuf> {
-    let root = check_setup(game, explicit)?.root;
-    let id = shortcut::app_id(&manager_exe(game))?;
-    Ok(root.join("steamapps/compatdata").join(id.to_string()))
-}
-
 pub(crate) fn register(game: &Path, client: Client) -> Result<()> {
     // Recheck after downloads. Steam may have started while setup was running.
     ensure!(
@@ -201,7 +317,7 @@ pub(crate) fn register(game: &Path, client: Client) -> Result<()> {
             "Exit Steam so Adventure Mods can add the manager shortcut. On Steam Deck, use Desktop Mode."
         )
     );
-    shortcut::register(&client.root, &manager_exe(game))
+    shortcut::register(&client.root, &manager_exe(game), &client.user)
 }
 
 pub(crate) fn launch_id(game: &Path) -> Result<u64> {

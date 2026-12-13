@@ -505,8 +505,18 @@ fn steam_libraries(steam_root: &Path, game_steamapps: &Path) -> Vec<PathBuf> {
 }
 
 /// A non-Steam shortcut has no library of its own.
-pub(crate) fn has_proton_10(steam_root: &Path) -> bool {
-    let libraries = steam_libraries(steam_root, &steam_root.join("steamapps"));
+pub(crate) fn has_proton_10(steam_root: &Path, grants: &[PathBuf]) -> bool {
+    let mut libraries = steam_libraries(steam_root, &steam_root.join("steamapps"));
+    // A document portal path is an alias, not evidence that another client's
+    // Proton installation belongs to the selected Steam library.
+    for library in &mut libraries {
+        if let Some(accessible) = grants
+            .iter()
+            .find_map(|path| library::resolve_granted_steam_library(path, library))
+        {
+            *library = accessible;
+        }
+    }
     !find_tool_dirs("proton_10", &libraries, &[]).is_empty()
 }
 

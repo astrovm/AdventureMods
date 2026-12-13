@@ -1281,10 +1281,36 @@ printf 'defaults' > "$dest/UpdateMod/config.ini"
     fake_7zz
 }
 
+fn manager_extractor(dir: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    // Extracts the downloaded release text into the manager or loader file.
+    let fake_7zz = dir.join("fake-7zz");
+    std::fs::write(
+        &fake_7zz,
+        r##"#!/bin/sh
+dest=""
+archive=""
+for arg in "$@"; do
+    case "$arg" in
+        -o*) dest="${arg#-o}" ;;
+        x|-y) ;;
+        *) archive="$arg" ;;
+    esac
+done
+mkdir -p "$dest"
+case "$dest" in
+    */extracted) cp "$archive" "$dest/SAModManager.exe" ;;
+    *) cp "$archive" "$dest/SADXModLoader.dll" ;;
+esac
+"##,
+    )?;
+    std::fs::set_permissions(&fake_7zz, std::fs::Permissions::from_mode(0o755))?;
+    Ok(fake_7zz)
+}
+
 #[test]
 fn manager_and_loader_update_only_when_their_release_changes() {
     use crate::external::test_http::{Reply, serve};
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -1311,29 +1337,7 @@ fn manager_and_loader_update_only_when_their_release_changes() {
     std::fs::write(game.join("system/CHRMODELS.dll"), b"original").unwrap();
     std::fs::write(game.join("Sonic Adventure DX.exe"), b"steam launcher").unwrap();
 
-    // Extracts the downloaded release text into the manager or loader file.
-    let fake_7zz = dir.path().join("fake-7zz");
-    std::fs::write(
-        &fake_7zz,
-        r##"#!/bin/sh
-dest=""
-archive=""
-for arg in "$@"; do
-    case "$arg" in
-        -o*) dest="${arg#-o}" ;;
-        x|-y) ;;
-        *) archive="$arg" ;;
-    esac
-done
-mkdir -p "$dest"
-case "$dest" in
-    */extracted) cp "$archive" "$dest/SAModManager.exe" ;;
-    *) cp "$archive" "$dest/SADXModLoader.dll" ;;
-esac
-"##,
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake_7zz, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake_7zz = manager_extractor(dir.path()).expect("extractor");
     unsafe {
         std::env::set_var("ADVENTURE_MODS_7ZZ", &fake_7zz);
         std::env::set_var(
@@ -1727,6 +1731,7 @@ fn installed_mod_is_current_by_url_and_validator() {
     assert_eq!(
         ModSourceRecord::read(mod_dir).unwrap(),
         ModSourceRecord {
+            folder: None,
             url: "https://gb.test/dl/1".to_owned(),
             validator: None,
         }
@@ -1836,6 +1841,7 @@ fn install_mod_keeps_installed_copy_when_update_checks_fail() {
     let (base, _) = serve(|_| Reply::ok(Vec::new()).status("500 Internal Server Error"));
     let url: &'static str = Box::leak(format!("{base}/mod.7z").into_boxed_str());
     ModSourceRecord {
+        folder: None,
         url: url.to_owned(),
         validator: Some("\"v1\"".to_owned()),
     }
@@ -2294,6 +2300,7 @@ fn sources_without_a_version_tag_count_as_current() {
     let url = format!("{base}/untagged.7z");
     let tmp = tempfile::tempdir().unwrap();
     ModSourceRecord {
+        folder: None,
         url: url.clone(),
         validator: Some("\"v1\"".to_owned()),
     }
@@ -2327,6 +2334,7 @@ fn source_records_log_unreadable_versions_and_write_failures() {
     assert_eq!(
         ModSourceRecord::read_file(&record_path).unwrap(),
         ModSourceRecord {
+            folder: None,
             url: unreachable.to_owned(),
             validator: None,
         }
@@ -2781,7 +2789,12 @@ fn shadow_only_updates_mod_directories_it_installed() -> Result<()> {
         error.to_string().contains("personal") || error.to_string().contains("reloaded"),
         "{error}"
     );
-    complete?;
+    assert!(
+        complete
+            .expect_err("manual mod")
+            .to_string()
+            .contains("reloaded")
+    );
     assert_eq!(std::fs::read_to_string(dest.join("personal.txt"))?, "keep");
     assert_eq!(std::fs::read_to_string(dest.join("mod.ini"))?, ini);
     assert!(!dest.join(MOD_SOURCE_FILE).exists());
@@ -2856,7 +2869,7 @@ fn shadow_rechecks_the_destination_when_a_prefetch_finishes() -> Result<()> {
     prefetch_mod_archive(&game, &entry, None)?;
     fs::create_dir(&mods)?;
     fs::rename(&mine, &dest)?;
-    install_mod(&game, &entry, None)?;
+    assert!(install_mod(&game, &entry, None).is_err());
     assert_eq!(fs::read(dest.join("mod.ini"))?, b"Name=Mine");
     assert!(!dest.join(MOD_SOURCE_FILE).exists());
     fs::rename(&dest, &mine)?;
@@ -2879,5 +2892,106 @@ fn shadow_manager_cannot_install_with_no_game_or_into_an_invalid_destination() -
     assert!(writable_permissions(&home.path().join("missing")).is_ok());
     std::fs::write(home.path().join("file"), b"regular file")?;
     assert!(writable_permissions(&home.path().join("file/child")).is_err());
+    Ok(())
+}
+
+#[test]
+fn shadow_only_reuses_an_existing_manager_after_registration_from_the_same_source() -> Result<()> {
+    use crate::external::test_http::{Reply, serve};
+    use crate::test_env::set_var;
+    use std::fs;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _guard = crate::test_env::lock();
+    let (base, log) = serve(|_| Reply::ok("official").header("ETag", "v7"));
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path().join("Shadow");
+    let steam = tmp.path().join("Steam");
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "stub")?;
+    fs::create_dir_all(steam.join("config"))?;
+    fs::create_dir_all(steam.join("userdata/42"))?;
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let dir = game.join(".adventure-mods/manager");
+    fs::create_dir_all(&dir)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let exe = dir.join("SAModManager.exe");
+    let source = dir.join(MANAGER_SOURCE_FILE);
+    fs::write(&exe, b"unregistered")?;
+    let manager = format!("{base}/manager");
+    fs::write(&source, format!("url={manager}\nvalidator=v7\n"))?;
+    let tool = "ADVENTURE_MODS_7ZZ";
+    let url = "ADVENTURE_MODS_URL_SA_MOD_MANAGER";
+    let old_tool = std::env::var_os(tool);
+    let old_url = std::env::var_os(url);
+    set_var(tool, Some(manager_extractor(tmp.path())?));
+    set_var(url, Some(&manager));
+    let install = || {
+        let client = shadow::check_setup(&game, std::slice::from_ref(&steam))?;
+        install_mod_manager_in(&game, GameKind::Shadow, None, Some(&client))
+    };
+    let count = || {
+        log.lock()
+            .expect("request log")
+            .iter()
+            .filter(|s| s.starts_with("GET "))
+            .count()
+    };
+    install()?;
+    assert_eq!(count(), 1);
+    assert_eq!(fs::read(&exe)?, b"official");
+    assert!(dir.join("SAManager/Manager.json").is_file());
+    assert!(steam.join("userdata/42/config/shortcuts.vdf").is_file());
+    assert!(!game.join("SAModManager.exe").exists());
+    install()?;
+    assert_eq!(count(), 1);
+    fs::remove_file(&source)?;
+    // No record must force a download, even if the update endpoint goes offline.
+    set_var(url, Some("http://127.0.0.1:1/unavailable"));
+    let offline = install();
+    set_var(url, Some(&manager));
+    assert!(offline.is_err());
+    install()?;
+    assert_eq!(count(), 2);
+    fs::write(&source, format!("url={base}/unknown\nvalidator=v7\n"))?;
+    install()?;
+    assert_eq!(count(), 3);
+    assert_eq!(
+        ModSourceRecord::read_file(&source).expect("source").url,
+        manager
+    );
+    assert_eq!(fs::read(game.join("ShadowRecomp"))?, b"\x7fELF");
+    set_var(tool, old_tool);
+    set_var(url, old_url);
+    Ok(())
+}
+
+#[test]
+fn shadow_source_record_from_another_mod_is_not_proof_of_ownership() -> Result<()> {
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let dest = tmp.path().join("mods/reloaded");
+    fs::create_dir_all(&dest)?;
+    fs::write(dest.join("mod.ini"), "Name=Personal")?;
+    let original = tmp.path().join("another-mod");
+    fs::write(&original, "url=https://other.test/old\nfolder=ui-fixes\n")?;
+    let marker = dest.join(MOD_SOURCE_FILE);
+    std::os::unix::fs::symlink(&original, &marker)?;
+    assert!(ModSourceRecord::read(&dest).is_none());
+    fs::remove_file(&marker)?;
+    fs::hard_link(&original, &marker)?;
+    assert!(ModSourceRecord::read(&dest).is_none());
+    fs::remove_file(&marker)?;
+    fs::copy(&original, &marker)?;
+    let mods = tmp.path().join("mods");
+    assert!(!can_manage_shadow_mod(&mods, "reloaded"));
+    fs::write(&marker, "url=https://gb.test/mod\nfolder=reloaded\n")?;
+    assert!(can_manage_shadow_mod(&mods, "reloaded"));
+    fs::write(&marker, "url=https://gb.test/mod\n")?;
+    assert!(!can_manage_shadow_mod(&mods, "reloaded"));
+    assert_eq!(fs::read(dest.join("mod.ini"))?, b"Name=Personal");
     Ok(())
 }

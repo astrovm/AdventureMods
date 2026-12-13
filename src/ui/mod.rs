@@ -34,8 +34,54 @@ pub fn launch_uri(uri: &str) {
     std::thread::spawn(move || report_launch_failure(&target, open_with("xdg-open", &target)));
 }
 
+/// The default steam:// handler may be a different Steam installation.
+/// A confined app can only use the portal. When multiple clients are
+/// present, direct the user to the selected library instead of guessing.
+fn manager_launcher(
+    root: &Path,
+    confined: bool,
+    roots: &[PathBuf],
+) -> std::io::Result<std::process::Command> {
+    use crate::steam::shadow;
+    use std::process::Command;
+    if confined {
+        let selected = shadow::host_path(root);
+        if roots
+            .iter()
+            .any(|other| shadow::host_path(other) != selected && shadow::is_client(other))
+        {
+            return Err(std::io::Error::other("Multiple Steam clients"));
+        }
+        return Ok(Command::new("xdg-open"));
+    }
+    if shadow::flatpak_steam(root) {
+        let mut command = Command::new("flatpak");
+        command.args(["run", "com.valvesoftware.Steam"]);
+        Ok(command)
+    } else {
+        Ok(Command::new("steam"))
+    }
+}
+
+fn launch_manager(root: &Path, id: u64) -> std::io::Result<()> {
+    use crate::steam::library;
+    let confined = Path::new("/.flatpak-info").is_file() || library::in_snap();
+    let mut launcher = manager_launcher(root, confined, &library::steam_roots())?;
+    let uri = format!("steam://rungameid/{id}");
+    let mut child = launcher.arg(&uri).spawn()?;
+    std::thread::spawn(move || {
+        let result = child.wait().and_then(|status| check_exit("Steam", status));
+        report_launch_failure(&uri, result);
+    });
+    Ok(())
+}
+
 fn open_with(program: &str, uri: &str) -> std::io::Result<()> {
     let status = std::process::Command::new(program).arg(uri).status()?;
+    check_exit(program, status)
+}
+
+fn check_exit(program: &str, status: std::process::ExitStatus) -> std::io::Result<()> {
     if status.success() {
         Ok(())
     } else {
@@ -87,6 +133,68 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shadow_manager_never_uses_the_other_steam_client() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let native = tmp.path().join("native");
+        let flat = tmp
+            .path()
+            .join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+        let roots = [native.clone(), flat.clone()];
+        for root in &roots {
+            std::fs::create_dir_all(root.join("config"))?;
+            std::fs::create_dir_all(root.join("userdata/42"))?;
+            std::fs::write(root.join("config/config.vdf"), "")?;
+        }
+        let command = super::manager_launcher(&native, false, &roots)?;
+        assert_eq!(command.get_program(), "steam");
+        assert_eq!(command.get_args().count(), 0);
+        let command = super::manager_launcher(&flat, false, &roots)?;
+        assert_eq!(command.get_program(), "flatpak");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["run", "com.valvesoftware.Steam"]
+        );
+        for root in &roots {
+            assert!(super::manager_launcher(root, true, &roots).is_err());
+            let single = [root.clone(), tmp.path().join("stale")];
+            let command = super::manager_launcher(root, true, &single)?;
+            assert_eq!(command.get_program(), "xdg-open");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_manager_sends_the_whole_shortcut_id_to_the_selected_client() -> anyhow::Result<()> {
+        use crate::test_env::set_var;
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::test_env::lock();
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join("sent");
+        let steam = dir.path().join("steam");
+        std::fs::write(
+            &steam,
+            format!("#!/bin/sh\nprintf '%s' \"$*\" > '{}'\n", marker.display()),
+        )?;
+        std::fs::set_permissions(steam, std::fs::Permissions::from_mode(0o755))?;
+        let path = std::env::var_os("PATH");
+        let snap = std::env::var_os("SNAP");
+        set_var("PATH", Some(dir.path()));
+        set_var("SNAP", None::<&str>);
+        let result = super::launch_manager(dir.path(), 12345678901234567890);
+        set_var("PATH", path);
+        set_var("SNAP", snap);
+        result?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::fs::read_to_string(&marker).ok().as_deref()
+            != Some("steam://rungameid/12345678901234567890")
+        {
+            assert!(std::time::Instant::now() < until, "wrong launch command");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     #[test]
     fn catch_ui_panic_reports_panics_without_unwinding() {
         let result = super::catch_ui_panic("test callback", || panic!("boom"));

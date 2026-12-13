@@ -31,6 +31,7 @@ const ISSUES_URL: &str = "https://github.com/astrovm/AdventureMods/issues";
 #[derive(Clone)]
 pub struct Services {
     pub open_uri: UriOpener,
+    pub open_manager: fn(&Path, u64) -> std::io::Result<()>,
     pub pick_folder: FolderPicker,
     pub detect_games: fn(&[PathBuf]) -> DetectionResult,
     pub restore_game: fn(&Path, GameKind) -> anyhow::Result<RestoreReport>,
@@ -41,6 +42,7 @@ impl Services {
     pub fn real() -> Self {
         Self {
             open_uri: std::rc::Rc::new(super::launch_uri),
+            open_manager: super::launch_manager,
             pick_folder: std::rc::Rc::new(super::pick_library_folder),
             detect_games: crate::steam::library::detect_games_with_extra_libraries,
             restore_game: restore::restore_original_game,
@@ -296,10 +298,10 @@ impl AdventureModsApp {
                     Value::String(folder.display().to_string()),
                 );
             }
-            self.library_access_granted(folder);
             if let Some(setup) = &mut self.setup {
-                setup.recheck_steam();
+                setup.recheck_steam(folder.clone());
             }
+            self.library_access_granted(folder);
             return;
         }
         let FolderRequest::Steam(expected) = request else {
@@ -438,6 +440,17 @@ impl AdventureModsApp {
                     self.granting = Some((FolderRequest::ShadowSteam, answer));
                 }
                 SetupEvent::OpenUri(uri) => (self.services.open_uri)(&uri),
+                SetupEvent::OpenManager(root, id) => {
+                    if (self.services.open_manager)(&root, id).is_err() {
+                        self.show_status(
+                            trf!(
+                                "Open SA Mod Manager from the Steam library at {path}.",
+                                path = shadow::host_path(&root).display()
+                            ),
+                            true,
+                        );
+                    }
+                }
                 SetupEvent::SaveLanguages(kind, languages) => {
                     config::save_language_selection(self.settings.as_mut(), kind, languages);
                 }
@@ -487,6 +500,10 @@ impl AdventureModsApp {
             .as_ref()
             .map(Gamepad::presses)
             .unwrap_or_default();
+        // Drain the controller while the system file chooser owns input.
+        if self.granting.is_some() {
+            return;
+        }
         for press in presses {
             self.navigating = true;
             match press.key() {
@@ -539,7 +556,7 @@ impl AdventureModsApp {
 
     fn handle_pad_presses(&mut self) {
         for press in std::mem::take(&mut self.pad_presses) {
-            if self.dialog.is_some() {
+            if self.dialog.is_some() || self.granting.is_some() {
                 continue;
             }
             if let Some(setup) = &mut self.setup {
@@ -618,6 +635,9 @@ impl AdventureModsApp {
         }
         theme::apply_ui(ui);
         self.poll(&ctx);
+        if self.granting.is_some() {
+            ui.disable();
+        }
         self.track_navigation(&ctx);
         self.handle_pad_presses();
         if ctx.input(|input| input.key_pressed(egui::Key::F11)) {
@@ -633,6 +653,7 @@ impl AdventureModsApp {
         // B on a controller, or Escape: go back, unless a dialog takes it.
         if ctx.input(|input| input.key_pressed(egui::Key::Escape))
             && self.dialog.is_none()
+            && self.granting.is_none()
             && let Some(setup) = &mut self.setup
             && !setup.has_dialog()
         {

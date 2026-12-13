@@ -217,6 +217,11 @@ pub struct SetupArgs {
     pub all_mods: bool,
     #[arg(
         long,
+        help = "Confirm that the Steam Flatpak can access the Shadow folder when the sandbox cannot check"
+    )]
+    pub steam_access_confirmed: bool,
+    #[arg(
+        long,
         help = "Subtitle language. SADX: english, japanese, french, spanish, german. SA2: english, german, spanish, french, italian, japanese"
     )]
     pub subtitle_language: Option<String>,
@@ -415,12 +420,23 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
         rich_prompts.then_some(&prompt as &dyn Prompt),
     )?;
 
-    if game_kind == GameKind::Shadow {
+    let client = if game_kind == GameKind::Shadow {
         pipeline::reject_duplicate_install_targets(&selected_mods)?;
         shadow_catalog::check_selection(&selected_mods)?;
-        shadow::check_setup(&game_path, &args.detect.steam_libraries)?;
+        common::check_shadow_mods(&game_path, &selected_mods)?;
+        let client = shadow::check_setup(&game_path, &args.detect.steam_libraries)?;
         out.writeln(shadow::setup_message())?;
-    }
+        if let Some(access) = &client.access_prompt {
+            out.writeln(access)?;
+            confirm_steam_access(
+                args.steam_access_confirmed,
+                rich_prompts.then_some(&prompt as &dyn Prompt),
+            )?;
+        }
+        Some(client)
+    } else {
+        None
+    };
     if rich_prompts {
         let summary = SetupSummary {
             game_kind,
@@ -473,7 +489,7 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
                             runtime_installer::install_for_game_in(
                                 &game_path,
                                 game_kind,
-                                &args.detect.steam_libraries,
+                                client.as_ref(),
                             )
                         })?;
                     }
@@ -488,7 +504,7 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
                                 &game_path,
                                 game_kind,
                                 progress_fn,
-                                &args.detect.steam_libraries,
+                                client.as_ref(),
                             )
                         })?;
                     }
@@ -513,6 +529,19 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
 
     out.success(tr!("Setup complete!"))?;
     Ok(())
+}
+
+fn confirm_steam_access(confirmed: bool, prompt: Option<&dyn Prompt>) -> Result<()> {
+    if confirmed {
+        return Ok(());
+    }
+    if let Some(prompt) = prompt
+        && prompt.confirm(tr!("Did you grant Steam access to the game folder?"), false)?
+    {
+        return Ok(());
+    }
+    let message = tr!("After granting access, run setup again with --steam-access-confirmed.");
+    bail!("{message}")
 }
 
 fn use_rich_prompts(args: &SetupArgs) -> bool {

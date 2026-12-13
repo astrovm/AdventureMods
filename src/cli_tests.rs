@@ -5,7 +5,7 @@ use std::process::Command as ProcessCommand;
 use clap::Parser;
 
 use super::{
-    Cli, CliOutput, Command, DetectArgs, Prompt, SetupArgs, TerminalPrompt,
+    Cli, CliOutput, Command, DetectArgs, Prompt, SetupArgs, TerminalPrompt, confirm_steam_access,
     detect_games_with_saved_libraries, not_detected_error, parse_xrandr_resolution,
     persist_cli_language_selection, resolve_game_kind_rich, resolve_game_path_rich,
     resolve_mods_flag, resolve_setup_languages, resolve_setup_mods, resolve_setup_mods_rich,
@@ -89,6 +89,7 @@ fn empty_setup_args() -> SetupArgs {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -105,6 +106,7 @@ fn resolve_game_kind_rich_uses_game_flag() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -503,6 +505,7 @@ fn resolve_setup_mods_rich_with_all_mods_flag() {
         mods: None,
         preset: None,
         all_mods: true,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -530,6 +533,7 @@ fn resolve_setup_mods_rich_hides_all_recommended_when_presets_exist() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -559,6 +563,7 @@ fn resolve_setup_mods_rich_rejects_empty_manual_selection() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -610,6 +615,7 @@ fn resolve_setup_languages_prompts_when_no_flags() {
             mods: None,
             preset: None,
             all_mods: false,
+            steam_access_confirmed: false,
             subtitle_language: None,
             voice_language: None,
             width: None,
@@ -640,6 +646,7 @@ fn resolve_setup_languages_skips_prompts_when_flags_set() {
             mods: None,
             preset: None,
             all_mods: false,
+            steam_access_confirmed: false,
             subtitle_language: Some("spanish".to_string()),
             voice_language: Some("english".to_string()),
             width: None,
@@ -798,6 +805,7 @@ fn setup_is_fully_specified_with_explicit_flags() {
         mods: Some("sa2-render-fix".to_string()),
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -850,6 +858,7 @@ fn setup_is_not_fully_specified_without_mod_choice() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -894,6 +903,7 @@ fn resolve_setup_mods_bails_without_mod_selection() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -917,6 +927,7 @@ fn resolve_setup_mods_returns_all_recommended_mods() {
         mods: None,
         preset: None,
         all_mods: true,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -940,6 +951,7 @@ fn resolve_setup_mods_rejects_all_mods_with_preset() {
         mods: None,
         preset: Some("DX Enhanced".to_string()),
         all_mods: true,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -962,6 +974,7 @@ fn resolve_setup_mods_accepts_single_mods_flag() {
         mods: Some("sa2-render-fix,hd-gui-sa2-edition".to_string()),
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -983,6 +996,7 @@ fn resolve_setup_mods_accepts_preset_flag() {
         mods: None,
         preset: Some("DX Enhanced".to_string()),
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -1004,6 +1018,7 @@ fn resolve_game_kind_requires_game_flag_when_game_path_given() {
         mods: Some("sa2-render-fix".to_string()),
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -2583,4 +2598,38 @@ fn shadow_cli_uses_its_own_prefix_and_reports_each_step_offline() -> anyhow::Res
         }
         result
     })
+}
+
+#[test]
+fn shadow_cli_requires_permission_confirmation_when_flatpak_is_unavailable() -> anyhow::Result<()> {
+    assert!(
+        confirm_steam_access(false, None)
+            .expect_err("no grant")
+            .to_string()
+            .contains("--steam-access-confirmed")
+    );
+    confirm_steam_access(true, None)?;
+    let mut prompt = MockPrompt {
+        select_result: 0,
+        multi_select_result: Vec::new(),
+        confirm_result: false,
+    };
+    assert!(confirm_steam_access(false, Some(&prompt)).is_err());
+    prompt.confirm_result = true;
+    confirm_steam_access(false, Some(&prompt))?;
+    let command = Cli::try_parse_from([
+        "adventure-mods",
+        "setup",
+        "--game",
+        "shadow",
+        "--steam-access-confirmed",
+    ])?;
+    assert!(matches!(
+        command.command,
+        Some(Command::Setup(SetupArgs {
+            steam_access_confirmed: true,
+            ..
+        }))
+    ));
+    Ok(())
 }

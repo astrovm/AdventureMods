@@ -2059,6 +2059,11 @@ fn shadow_uses_the_granted_steam_client_and_host_game_path() -> anyhow::Result<(
         ],
         || -> anyhow::Result<()> {
             let mut settings = config::app_settings().expect("isolated settings");
+            config::save_extra_library_paths(Some(&mut settings), &[portal.clone(), steam.clone()]);
+            let granted = shadow::check_setup(&portal, &[])?;
+            assert_eq!(granted.root, steam);
+            assert!(!granted.registered);
+            config::save_extra_library_paths(Some(&mut settings), std::slice::from_ref(&portal));
             settings.set(
                 "shadow-steam-folder",
                 crate::settings::Value::String(steam.display().to_string()),
@@ -2094,5 +2099,35 @@ fn shadow_uses_the_granted_steam_client_and_host_game_path() -> anyhow::Result<(
         wine
     );
     assert!(!host.exists());
+    Ok(())
+}
+
+#[test]
+fn shadow_accepts_only_portal_grants_for_libraries_listed_by_this_client() -> anyhow::Result<()> {
+    use crate::steam::shadow;
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let portal = tmp.path().join("run/user/1000/doc/token/Library");
+    let steam = tmp.path().join("Steam");
+    fs::create_dir_all(steam.join("config"))?;
+    fs::create_dir_all(steam.join("steamapps"))?;
+    fs::create_dir_all(steam.join("userdata/42"))?;
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    fs::write(tmp.path().join("ShadowRecomp"), b"\x7fELF")?;
+    let bin = portal.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "stub")?;
+    set_host_path_xattr(&portal, Path::new("/external/Library"));
+    let roots = [steam.clone(), portal];
+    let check = || shadow::check_setup(tmp.path(), &roots);
+    assert!(check().is_err());
+    fs::write(
+        steam.join("steamapps/libraryfolders.vdf"),
+        r#""libraryfolders" { "1" { "path" "/external/Library" } }"#,
+    )?;
+    assert_eq!(check()?.root, steam);
     Ok(())
 }

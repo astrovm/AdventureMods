@@ -1,7 +1,8 @@
 //! The setup flow for one game: every choice first, then all the work on one
 //! install screen, then a finish screen.
 
-use std::path::Path;
+use crate::steam::shadow;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, mpsc};
@@ -49,30 +50,33 @@ pub type InstallModsFn = fn(
     &mut dyn FnMut(InstallProgress<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<()>;
 
+type InstallManagerFn =
+    fn(&Path, GameKind, Option<ProgressFn>, Option<&shadow::Client>) -> anyhow::Result<()>;
+
 /// The work behind each step. Tests swap in fakes so nothing touches the
 /// network or a real Proton prefix.
 #[derive(Clone, Copy)]
 pub struct SetupWork {
-    pub install_runtimes: fn(&Path, GameKind) -> anyhow::Result<()>,
+    pub(crate) install_runtimes: fn(&Path, GameKind, Option<&shadow::Client>) -> anyhow::Result<()>,
     pub convert_steam: fn(&Path, Option<ProgressFn>) -> anyhow::Result<()>,
-    pub install_mod_manager: fn(&Path, GameKind, Option<ProgressFn>) -> anyhow::Result<()>,
+    pub(crate) install_mod_manager: InstallManagerFn,
     pub install_mods: InstallModsFn,
     pub download_size_of: Option<DownloadSizeFn>,
     pub prefetch_archives: Option<PrefetchFn>,
-    pub steam_config_status: fn(&Game) -> SteamConfigStatus,
+    pub steam_config_status: fn(&Game, &[PathBuf]) -> SteamConfigStatus,
     pub is_step_complete: fn(StepId, &Game) -> bool,
 }
 
 impl SetupWork {
     pub fn real() -> Self {
         Self {
-            install_runtimes: crate::external::runtime_installer::install_for_game,
+            install_runtimes: crate::external::runtime_installer::install_for_game_in,
             convert_steam: crate::setup::sadx::convert_steam_to_2004,
-            install_mod_manager: common::install_mod_manager,
+            install_mod_manager: common::install_mod_manager_in,
             install_mods: install_mods_with_pipeline,
             download_size_of: Some(remote_mod_download_size),
             prefetch_archives: Some(pipeline::prefetch_mod_archives),
-            steam_config_status: common::steam_config_status,
+            steam_config_status: common::steam_config_status_in,
             is_step_complete: common::is_step_complete,
         }
     }
@@ -98,6 +102,7 @@ pub enum SetupEvent {
     /// Leave setup for the game list.
     Exit,
     OpenUri(String),
+    OpenManager(PathBuf, u64),
     ChooseSteamFolder,
     SaveLanguages(GameKind, LanguageSelection),
     SaveMods(GameKind, ModChoice),
@@ -266,6 +271,8 @@ pub struct SetupFlow {
     // Steam/Proton status for the current visit to the Steam step. Refreshed
     // whenever the user navigates or asks to check again.
     steam_status: Option<SteamConfigStatus>,
+    steam_folder: Option<PathBuf>,
+    client: Option<shadow::Client>,
     estimates: Option<Vec<ModDownloadEstimate>>,
     estimates_rx: Option<Receiver<anyhow::Result<Vec<ModDownloadEstimate>>>>,
     preview: Preview,
@@ -320,6 +327,8 @@ impl SetupFlow {
             selected_mods,
             languages,
             steam_status: None,
+            steam_folder: None,
+            client: None,
             estimates: None,
             estimates_rx: None,
             preview: Preview::default(),
@@ -503,15 +512,25 @@ impl SetupFlow {
         let game = self.game.clone();
         let work = self.work;
 
+        let client = self.client.clone();
         let job: Box<dyn FnOnce() -> anyhow::Result<()> + Send> = match step_id {
-            StepId::Dotnet => Box::new(move || (work.install_runtimes)(&game.path, game.kind)),
+            StepId::Dotnet => {
+                Box::new(move || (work.install_runtimes)(&game.path, game.kind, client.as_ref()))
+            }
             StepId::ConvertSteam => {
                 let progress = step_progress(progress_tx, samples.clone());
                 Box::new(move || (work.convert_steam)(&game.path, Some(progress)))
             }
             StepId::InstallModManager => {
                 let progress = step_progress(progress_tx, samples.clone());
-                Box::new(move || (work.install_mod_manager)(&game.path, game.kind, Some(progress)))
+                Box::new(move || {
+                    (work.install_mod_manager)(
+                        &game.path,
+                        game.kind,
+                        Some(progress),
+                        client.as_ref(),
+                    )
+                })
             }
             // Only work steps run, and this is the last one.
             other => {
@@ -664,7 +683,8 @@ impl SetupFlow {
             .unwrap_or(last.max(start))
     }
 
-    pub(super) fn recheck_steam(&mut self) {
+    pub(super) fn recheck_steam(&mut self, folder: PathBuf) {
+        self.steam_folder = Some(folder);
         self.steam_status = None;
         self.focus_primary = true;
     }
@@ -673,7 +693,7 @@ impl SetupFlow {
         let work = self.work;
         let game = &self.game;
         self.steam_status
-            .get_or_insert_with(|| (work.steam_config_status)(game))
+            .get_or_insert_with(|| (work.steam_config_status)(game, self.steam_folder.as_slice()))
     }
 
     pub fn on_next(&mut self) {
@@ -696,9 +716,18 @@ impl SetupFlow {
             self.exit();
             return;
         }
-        if step_id == StepId::SteamConfig && !self.steam_status().ready {
-            self.focus_primary = true;
-            return;
+        if step_id == StepId::SteamConfig {
+            if !self.steam_status().ready {
+                self.focus_primary = true;
+                return;
+            }
+            self.client = self.steam_status().client.clone();
+        }
+        if step_id == StepId::SelectMods
+            && self.game.kind == GameKind::Shadow
+            && let Err(err) = common::check_shadow_mods(&self.game.path, &self.selected_downloads())
+        {
+            return self.show_error(&format!("{err:#}"));
         }
         if step_id == StepId::LanguageOptions {
             self.events
@@ -784,8 +813,11 @@ impl SetupFlow {
                 Err(err) => return self.show_error(&err.to_string()),
             },
         };
-        self.events
-            .push(SetupEvent::OpenUri(format!("steam://rungameid/{game_id}")));
+        let event = match &self.client {
+            Some(client) => SetupEvent::OpenManager(client.root.clone(), game_id),
+            None => SetupEvent::OpenUri(format!("steam://rungameid/{game_id}")),
+        };
+        self.events.push(event);
     }
 
     fn secondary(&self) -> Option<Secondary> {
@@ -843,7 +875,14 @@ impl SetupFlow {
             StepKind::Auto | StepKind::Download => return None,
             _ if self.is_last_step() => tr!("Done"),
             StepKind::Info if step.id == StepId::SteamConfig => {
-                if self.steam_status().ready {
+                let status = self.steam_status();
+                if status
+                    .client
+                    .as_ref()
+                    .is_some_and(|c| c.access_prompt.is_some())
+                {
+                    tr!("Confirm Access")
+                } else if status.ready {
                     tr!("Continue")
                 } else {
                     tr!("Check Again")
@@ -1091,7 +1130,9 @@ impl SetupFlow {
                 };
                 centered(ui, |ui| {
                     if self.game.kind == GameKind::Shadow {
-                        let (icon, tone) = if status.ready {
+                        let (icon, tone) = if status.ready
+                            && status.client.is_none_or(|c| c.access_prompt.is_none())
+                        {
                             ("✔", Tone::Success)
                         } else {
                             ("⚠", Tone::Warning)

@@ -32,6 +32,10 @@ fn steam() -> Result<TempDir> {
     Ok(dir)
 }
 
+fn register(root: &Path, manager: &Path) -> Result<()> {
+    super::register(root, manager, &user_dir(root)?)
+}
+
 fn setup(root: &Path) -> Result<()> {
     register(root, Path::new(MANAGER))
 }
@@ -127,8 +131,8 @@ fn selects_recent_account_and_appends_after_sparse_keys() -> Result<()> {
         root.join(LOGIN),
         format!(
             r#""users" {{ {} {} }}"#,
-            login(7, "0"),
-            login(42, "1").replace("MostRecent", "mostrecent"),
+            login(SEVEN, "0"),
+            login(FORTY_TWO, "1").replace("MostRecent", "mostrecent"),
         ),
     )?;
     fs::write(root.join(SHORTCUTS), OTHER)?;
@@ -394,11 +398,13 @@ fn recovers_if_only_one_file_was_installed() -> Result<()> {
     Ok(())
 }
 
-fn login(account: u32, flag: &str) -> String {
-    format!(
-        r#""{}" {{ "MostRecent" "{flag}" }}"#,
-        76561197960265728_u64 + u64::from(account)
-    )
+// Synthetic SteamID64 values for fixture folders 0, 7 and 42.
+const ZERO: &str = "76561197960265728";
+const SEVEN: &str = "76561197960265735";
+const FORTY_TWO: &str = "76561197960265770";
+
+fn login(fixture: &str, flag: &str) -> String {
+    format!(r#""{fixture}" {{ "MostRecent" "{flag}" }}"#)
 }
 
 #[test]
@@ -411,7 +417,7 @@ fn missing_recent_flag_uses_only_a_single_real_account_directory() -> Result<()>
     fs::write(root.join("userdata/9"), b"file")?;
     for users in [
         String::new(),
-        login(42, "0"),
+        login(FORTY_TWO, "0"),
         r#""76561197960265770" { "timestamp" "1" }"#.to_owned(),
     ] {
         fs::write(root.join(LOGIN), format!("\"users\" {{ {users} }}"))?;
@@ -427,11 +433,11 @@ fn malformed_or_ambiguous_login_never_falls_back_to_another_account() -> Result<
     let steam = steam()?;
     let root = steam.path();
     for users in [
-        login(7, "1"),
-        login(0, "1"),
-        login(42, "bad"),
-        login(7, "1") + &login(42, "1"),
-        login(42, "1") + &login(42, "0"),
+        login(SEVEN, "1"),
+        login(ZERO, "1"),
+        login(FORTY_TWO, "bad"),
+        login(SEVEN, "1") + &login(FORTY_TWO, "1"),
+        login(FORTY_TWO, "1") + &login(FORTY_TWO, "0"),
         "\"invalid\" {}".to_owned(),
         "\"+76561197960265770\" { \"MostRecent\" \"1\" }".to_owned(),
         "\"42\" {}".to_owned(),
@@ -716,7 +722,7 @@ fn login_records_must_agree_with_the_only_userdata_directory() -> Result<()> {
     let dir = steam.path();
     fs::write(
         dir.join(LOGIN),
-        format!("\"users\" {{ {} }}", login(7, "0")),
+        format!("\"users\" {{ {} }}", login(SEVEN, "0")),
     )?;
     assert!(setup(dir).is_err());
     assert!(!dir.join(SHORTCUTS).exists());

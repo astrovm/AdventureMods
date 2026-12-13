@@ -516,17 +516,21 @@ fn install(
 /// Steam must be closed. Use the most recent account, or the sole account
 /// directory when Steam has no recent flag. Refuse to replace a conflicting
 /// entry. Repeating registration also completes an interrupted installation.
-pub fn register(steam_root: &Path, manager: &Path) -> Result<()> {
-    configure(steam_root, manager, true).map(|_| ())
+pub(super) fn register(steam_root: &Path, manager: &Path, user: &Path) -> Result<()> {
+    configure(steam_root, manager, Some(user)).map(|_| ())
 }
 
-/// Reject ambiguous accounts, bad paths and ID conflicts before installing
-/// anything in the prefix. A check must not create files or directories.
-pub(super) fn validate(steam_root: &Path, manager: &Path) -> Result<bool> {
-    configure(steam_root, manager, false)
+/// Inspect the same files as registration under the configuration lock. No
+/// directories or files are created until a caller supplies the verified user.
+pub(super) fn validate(steam_root: &Path, manager: &Path) -> Result<(PathBuf, bool)> {
+    configure(steam_root, manager, None)
 }
 
-fn configure(steam_root: &Path, manager: &Path, write: bool) -> Result<bool> {
+fn configure(
+    steam_root: &Path,
+    manager: &Path,
+    expected: Option<&Path>,
+) -> Result<(PathBuf, bool)> {
     let shortcut = Shortcut::for_manager(manager)?;
     let dir = steam_root.join("config");
     require_dir(&dir).context("Cannot access Steam's config directory")?;
@@ -537,25 +541,60 @@ fn configure(steam_root: &Path, manager: &Path, write: bool) -> Result<bool> {
     let new =
         mapping(str::from_utf8(&old)?, shortcut.id).context("Cannot configure Steam config.vdf")?;
 
-    let user_config = user_dir(steam_root)?.join("config");
-    if user_config.try_exists()? {
+    let user = user_dir(steam_root)?;
+    if let Some(previous) = expected {
+        ensure!(user == previous, "The Steam account changed during setup");
+    }
+    let user_config = user.join("config");
+    let exists = user_config.try_exists()?;
+    if exists {
         require_dir(&user_config)?;
-    } else if write {
-        fs::create_dir(&user_config)?;
     }
     let path = user_config.join("shortcuts.vdf");
     let bytes = read_file(&path)?;
     let updated = shortcut
         .append(bytes.as_deref().unwrap_or(EMPTY))
         .context("Cannot configure Steam shortcuts.vdf")?;
-    if !write {
-        return Ok(updated.is_none());
+    // Check only the files that will actually change. A fully configured,
+    // read-only client is sufficient when updating the manager.
+    if new.is_some() {
+        check_destination(&dir, Some(&config))?;
+    }
+    if updated.is_some() {
+        check_destination(
+            if exists { &user_config } else { &user },
+            bytes.as_ref().map(|_| path.as_path()),
+        )?;
+    }
+    if expected.is_none() {
+        return Ok((user, updated.is_none()));
+    }
+    if !exists {
+        fs::create_dir(&user_config)?;
     }
     let pending = updated
         .map(|updated| Pending::stage(&path, bytes.as_deref(), &updated))
         .transpose()?;
     install(&config, &old, new.as_deref(), pending)?;
-    Ok(true)
+    Ok((user, true))
+}
+
+fn check_destination(dir: &Path, file: Option<&Path>) -> Result<()> {
+    if dir.metadata()?.permissions().readonly() {
+        return Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "Steam directory is read-only",
+        )
+        .into());
+    }
+    if let Some(path) = file {
+        ensure!(
+            !path.metadata()?.permissions().readonly(),
+            "Steam file is read-only"
+        );
+        fs::OpenOptions::new().write(true).open(path)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

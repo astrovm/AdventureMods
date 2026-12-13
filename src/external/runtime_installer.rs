@@ -6,6 +6,7 @@ use super::archive;
 use super::download;
 use super::proton;
 use crate::steam::game::GameKind;
+use crate::steam::shadow;
 
 /// .NET Desktop Runtime majors installed into the prefix. SA Mod Manager
 /// 1.3.7 targets .NET 8 (it will not roll forward to 10) and needs it to
@@ -154,17 +155,24 @@ pub fn is_dotnet_installed(prefix: &Path) -> bool {
 ///
 /// Must be called from a blocking thread (e.g. `gio::spawn_blocking`).
 pub fn install_for_game(game_path: &Path, kind: GameKind) -> Result<()> {
-    install_for_game_in(game_path, kind, &[])
+    install_for_game_in(game_path, kind, None)
 }
 
 pub(crate) fn install_for_game_in(
     game_path: &Path,
     kind: GameKind,
-    libraries: &[PathBuf],
+    selected: Option<&shadow::Client>,
 ) -> Result<()> {
     match kind.app_id() {
         Some(id) => install_runtimes(game_path, id),
-        None => install_in_compat_data(&crate::steam::shadow::compat_data(game_path, libraries)?),
+        None => {
+            let client = shadow::recheck(game_path, selected)?;
+            // Keep all intermediate files private to this run. An interrupted
+            // download or an existing folder must never be recursively deleted.
+            std::fs::create_dir_all(&client.prefix)?;
+            let staging = tempfile::tempdir_in(&client.prefix)?;
+            install_from_staging(&client.prefix.join("pfx"), staging.path())
+        }
     }
 }
 
@@ -173,11 +181,39 @@ pub fn install_runtimes(game_path: &Path, app_id: u32) -> Result<()> {
     install_in_compat_data(&proton::compat_data_dir(game_path, app_id)?)
 }
 
+/// Check every directory we write below Steam. Wine's normal links (for
+/// example dosdevices/z:) are outside these paths and remain untouched.
+pub(crate) fn validate_prefix(root: &Path, prefix: &Path) -> Result<()> {
+    let dotnet = dotnet_dir(&prefix.join("pfx"));
+    let staging = prefix.join("adventure-mods-installers");
+    for target in DOTNET_VERSIONED_DIRS
+        .map(|part| dotnet.join(part))
+        .into_iter()
+        .chain([staging])
+    {
+        for path in target.ancestors().take_while(|&path| path != root) {
+            match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                result => anyhow::ensure!(
+                    result?.is_dir(),
+                    "Expected a directory at {}",
+                    path.display()
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Proton merges the default prefix on first launch, keeping preinstalled .NET files.
 fn install_in_compat_data(compat_data: &Path) -> Result<()> {
-    let prefix = compat_data.join("pfx");
     let installer_dir = installer_staging_dir(compat_data)?;
+    install_from_staging(&compat_data.join("pfx"), &installer_dir)?;
+    let _ = std::fs::remove_dir(&installer_dir);
+    Ok(())
+}
 
+fn install_from_staging(prefix: &Path, installer_dir: &Path) -> Result<()> {
     let latest = |major| {
         latest_dotnet_version(major)
             .inspect_err(|err| {
@@ -185,14 +221,11 @@ fn install_in_compat_data(compat_data: &Path) -> Result<()> {
             })
             .ok()
     };
-    for major in dotnet_majors_to_install(&prefix, latest) {
+    for major in dotnet_majors_to_install(prefix, latest) {
         tracing::info!("Installing the latest .NET Desktop Runtime {major}...");
-        install_dotnet_major(major, &installer_dir, &dotnet_dir(&prefix))?;
+        install_dotnet_major(major, installer_dir, &dotnet_dir(prefix))?;
         tracing::info!(".NET Desktop Runtime {major} installed");
     }
-
-    let _ = std::fs::remove_dir(&installer_dir);
-
     Ok(())
 }
 
