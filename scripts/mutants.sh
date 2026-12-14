@@ -22,6 +22,9 @@ fi
 output=${MUTANTS_OUTPUT:-build/mutants}
 mkdir -p "$output"
 args=(--test-tool nextest --no-shuffle --output "$output"
+    # Run unit tests for both targets on each mutation. CI and coverage
+    # exercise the full installer and desktop flows once on the real code.
+    --cargo-arg=--lib --cargo-arg=--bins
     --timeout "${MUTANTS_TIMEOUT:-300}"
     # CI tests the unchanged code in its own jobs.
     --baseline skip)
