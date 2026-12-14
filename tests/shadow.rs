@@ -65,6 +65,36 @@ fn detects_both_shadow_packages_without_sonic_games() {
 }
 
 #[test]
+fn detects_an_extracted_archive_and_non_steam_game_in_custom_folders() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let extracted = "Downloads/ShadowRecomp-Linux-x86_64-v1.0.1";
+    let external = "Other drive/Recompiled";
+    for dir in [extracted, external] {
+        let dir = home.join(dir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("ShadowRecomp"), b"\x7fELF")?;
+    }
+    let config = home.join(".local/share/Steam/userdata/25/config");
+    std::fs::create_dir_all(&config)?;
+    let shortcut = format!(
+        "\0shortcuts\0\x000\0\x02appid\0abcd\x01AppName\0Shadow\0\x01Exe\0\"{}/{external}/ShadowRecomp\"\0\x08\x08\x08",
+        home.display()
+    );
+    std::fs::write(config.join("shortcuts.vdf"), shortcut)?;
+    let result = cli(home).arg("detect").output()?;
+    let text = String::from_utf8(result.stdout)?;
+    for dir in [external, extracted] {
+        assert!(
+            text.contains(&format!("Shadow Recompiled: ~/{dir}")),
+            "{text}"
+        );
+    }
+    assert!(result.status.success());
+    Ok(())
+}
+
+#[test]
 fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow::Result<()> {
     use std::{collections::HashMap, fs};
     use support::http_server::{Response, TestServer};

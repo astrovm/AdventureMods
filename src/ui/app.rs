@@ -349,6 +349,7 @@ impl AdventureModsApp {
                 return;
             }
             let folder = crate::steam::library::try_canonicalize(&folder);
+            self.welcome.chosen_shadow_folder = Some(folder.clone());
             self.library_access_granted(folder.clone());
             self.open_setup(Game {
                 kind: GameKind::Shadow,
@@ -441,11 +442,8 @@ impl AdventureModsApp {
         match action {
             WelcomeAction::SetUp(game) => self.open_setup(game),
             WelcomeAction::GrantAccess(path) => self.request_library_access(path),
-            WelcomeAction::ChooseShadowFolder | WelcomeAction::ChooseShadowFlatpak => {
-                let mut initial = crate::path_display::user_home().unwrap_or_default();
-                if action == WelcomeAction::ChooseShadowFlatpak {
-                    initial.push(shadow::FLATPAK_DATA);
-                }
+            WelcomeAction::ChooseShadowFolder => {
+                let initial = crate::path_display::user_home().unwrap_or_default();
                 let answer = (self.services.pick_folder)(&initial);
                 self.granting = Some((FolderRequest::Shadow, answer));
             }

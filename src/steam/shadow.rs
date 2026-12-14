@@ -1,5 +1,5 @@
 //! The native game is independent of Steam. Only the manager needs Proton.
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{File, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -34,12 +34,66 @@ pub fn is_install(path: &Path) -> bool {
         && magic == *b"\x7fELF"
 }
 
+/// Only look one level below common extraction locations. In folders
+/// shared with unrelated files, restrict probes to Shadow releases.
+fn unpacked_games(home: &Path, candidates: &mut BTreeSet<PathBuf>) {
+    for folder in ["Games", "Applications", "Downloads", "Desktop"] {
+        let Ok(entries) = std::fs::read_dir(home.join(folder)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if folder == "Games"
+                || entry
+                    .file_name()
+                    .as_encoded_bytes()
+                    .get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"shadow"))
+            {
+                candidates.insert(entry.path());
+            }
+        }
+    }
+}
+
+fn shortcut_folder(exe: &Path) -> Option<&Path> {
+    let parent = exe.parent()?;
+    if exe.ends_with("ShadowRecomp") {
+        return Some(parent);
+    }
+    if exe.ends_with("SAModManager.exe") && parent.ends_with(MANAGER_DIR) {
+        return parent.parent()?.parent();
+    }
+    None
+}
+
 pub(crate) fn detect(home: Option<&Path>, granted: &[PathBuf]) -> Vec<Game> {
+    let mut candidates = BTreeSet::new();
+    let mut clients = granted.to_vec();
+    if let Some(home) = home {
+        unpacked_games(home, &mut candidates);
+        clients.extend(library::steam_roots_in(home));
+    }
+    let mut scanned = HashSet::new();
+    for client in clients {
+        if scanned.insert(host_path(&client))
+            && let Ok(exes) = shortcut::executables(&client)
+        {
+            candidates.extend(
+                exes.iter()
+                    .filter_map(|exe| shortcut_folder(exe).map(Path::to_path_buf)),
+            );
+        }
+    }
+    // Keep explicit grants first. A sandbox can allow access to a known
+    // subfolder without granting permission to list its parent.
     let defaults = home.into_iter().flat_map(|home| {
         [
             "Games/ShadowRecomp",
             "Games/Shadow Recompiled",
+            "Games/ShadowRecompiled",
             "ShadowRecomp",
+            "Shadow Recompiled",
+            "ShadowRecompiled",
             FLATPAK_DATA,
         ]
         .map(|dir| home.join(dir))
@@ -49,6 +103,7 @@ pub(crate) fn detect(home: Option<&Path>, granted: &[PathBuf]) -> Vec<Game> {
         .iter()
         .cloned()
         .chain(defaults)
+        .chain(candidates)
         .filter(|path| is_install(path) && seen.insert(host_path(path)))
         .map(|path| Game {
             kind: GameKind::Shadow,
@@ -322,7 +377,7 @@ fn check_game(game: &Path) -> Result<()> {
 }
 
 pub fn folder_hint() -> &'static str {
-    tr!("Choose the folder that contains ShadowRecomp or the Flatpak data folder.")
+    tr!("Choose the folder with ShadowRecomp. For Flatpak, choose the “data” folder.")
 }
 
 pub fn setup_message() -> &'static str {

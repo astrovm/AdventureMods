@@ -283,7 +283,7 @@ fn snap_blocks_writes(dir: &Path) -> bool {
     }
 }
 
-fn steam_roots_in(home: &Path) -> Vec<PathBuf> {
+pub(super) fn steam_roots_in(home: &Path) -> Vec<PathBuf> {
     let candidates = [
         home.join(".steam/debian-installation"),
         home.join(".steam/steam"),

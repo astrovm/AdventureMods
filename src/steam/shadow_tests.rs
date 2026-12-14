@@ -28,6 +28,71 @@ fn native_detection_needs_an_elf_and_deduplicates_aliases() -> Result<()> {
 }
 
 #[test]
+fn finds_unpacked_games_and_steam_shortcuts_without_searching_unrelated_folders() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let install = |relative: &str| -> Result<PathBuf> {
+        let path = home.join(relative);
+        fs::create_dir_all(&path)?;
+        fs::write(path.join("ShadowRecomp"), b"\x7fELF")?;
+        Ok(path)
+    };
+    let custom = install("Games/Black Arms")?;
+    let extracted = install("Downloads/ShadowRecomp-Linux-x86_64-v1.0.1")?;
+    let local = install("Applications/shadow-recomp")?;
+    let desktop = install("Desktop/Shadow Recompiled")?;
+    let steam = home.join(".local/share/Steam");
+    let shortcut = install("Other Drive/Custom Game")?;
+    let manager = install("Other Drive/With Manager")?;
+    install("Downloads/Some Unrelated Folder")?;
+    install("Games/Backups/ShadowRecomp")?;
+    install("Documents/ShadowRecomp")?;
+    let fake = install("Other Drive/Wrong Target")?;
+    fs::write(home.join("Downloads/ShadowRecomp.tar.gz"), "archive")?;
+    let dir = steam.join("userdata/42/config");
+    fs::create_dir_all(&dir)?;
+    let file = dir.join("shortcuts.vdf");
+    let mut bytes = b"\x00shortcuts\0".to_vec();
+    for (i, exe) in [
+        format!("\"{}/ShadowRecomp\"", shortcut.display()),
+        format!(
+            "{}/.adventure-mods/manager/SAModManager.exe",
+            manager.display()
+        ),
+        format!("{}/ShadowRecomp", custom.display()),
+        format!("{}/Other", fake.display()),
+        format!("{}/SAModManager.exe", fake.display()),
+        "relative/ShadowRecomp".to_owned(),
+        "/stale/ShadowRecomp".to_owned(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        bytes.extend(format!("\0{i}\0\x01Exe\0{exe}\0\x08").as_bytes());
+    }
+    bytes.extend(b"\0bad\0\x01Invalid\0Broken\0\x08\x08\x08");
+    fs::write(&file, &bytes)?;
+    let paths = |folders: &[PathBuf]| {
+        detect(Some(home), folders)
+            .into_iter()
+            .map(|g| g.path)
+            .collect::<Vec<_>>()
+    };
+    let found = paths(&[]);
+    let mut expected = vec![local, custom, desktop, extracted, shortcut, manager];
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(paths(std::slice::from_ref(&steam)), expected);
+    assert_eq!(fs::read(&file)?, bytes, "detection must not modify Steam");
+    let extra = home.join("Granted Client");
+    fs::rename(steam, &extra)?;
+    assert_eq!(paths(std::slice::from_ref(&extra)), expected);
+    fs::write(extra.join("userdata/42/config/shortcuts.vdf"), b"bad data")?;
+    assert_eq!(paths(&[extra]).len(), 4);
+    Ok(())
+}
+
+#[test]
 fn only_the_flatpak_data_directory_can_use_a_game_folder_as_marker() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let data = tmp.path().join(FLATPAK_DATA);

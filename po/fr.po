@@ -1002,8 +1002,8 @@ msgid "Cannot install the manager through a symbolic link at {path}."
 msgstr "Impossible d’installer le gestionnaire via le lien symbolique situé dans {path}."
 
 #: src/steam/shadow.rs
-msgid "Choose the folder that contains ShadowRecomp or the Flatpak data folder."
-msgstr "Choisissez le dossier contenant ShadowRecomp ou le dossier de données Flatpak."
+msgid "Choose the folder with ShadowRecomp. For Flatpak, choose the “data” folder."
+msgstr "Choisissez le dossier contenant ShadowRecomp. Pour Flatpak, choisissez le dossier « data »."
 
 #: src/steam/shadow.rs
 msgid "Keep Steam closed during setup. Adventure Mods will add SA Mod Manager to Steam with Proton 10.0. The game stays native."
@@ -1384,10 +1384,6 @@ msgstr "Installation"
 #: src/ui/welcome.rs
 msgid "Choose which installation to set up"
 msgstr "Choisissez l’installation à configurer"
-
-#: src/ui/welcome.rs
-msgid "Choose Flatpak Folder"
-msgstr "Choisir le dossier Flatpak"
 
 #: src/ui/welcome.rs
 msgid "Get Shadow Recompiled"

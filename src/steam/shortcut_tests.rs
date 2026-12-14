@@ -41,6 +41,43 @@ fn setup(root: &Path) -> Result<()> {
 }
 
 #[test]
+fn detection_reads_only_absolute_executables_in_the_chosen_account() -> Result<()> {
+    let dir = steam()?;
+    let root = dir.path();
+    assert!(executables(root)?.is_empty());
+    fs::write(root.join(SHORTCUTS), OTHER)?;
+    assert_eq!(executables(root)?, [PathBuf::from("/games/Other")]);
+    let b = root.join("userdata/7/config");
+    fs::create_dir_all(&b)?;
+    fs::write(b.join("shortcuts.vdf"), FIRST)?;
+    assert!(executables(root).is_err(), "no active account");
+    fs::write(
+        root.join(LOGIN),
+        r#""users" { "76561197960265735" { "MostRecent" "1" } }"#,
+    )?;
+    assert_eq!(executables(root)?, [PathBuf::from(MANAGER)]);
+    for (raw, expected) in [
+        (&b"/games/ShadowRecomp"[..], Some("/games/ShadowRecomp")),
+        (
+            b"\"/games/Path With Spaces/ShadowRecomp\"",
+            Some("/games/Path With Spaces/ShadowRecomp"),
+        ),
+        (b"\"/games/ShadowRecomp", None),
+        (b"./ShadowRecomp", None),
+        (b"\"ShadowRecomp\"", None),
+        (b"\xff", None),
+    ] {
+        let bytes = replace(OTHER, b"\"/games/Other\"", raw);
+        fs::write(b.join("shortcuts.vdf"), bytes)?;
+        assert_eq!(
+            executables(root)?,
+            expected.map(PathBuf::from).into_iter().collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn id_matches_independent_crc32_vectors() -> Result<()> {
     // zlib.crc32 of the quoted executable followed by the display name, high bit set.
     assert_eq!(app_id(Path::new(MANAGER))?, 3467428723);

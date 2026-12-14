@@ -68,12 +68,7 @@ impl Shortcut {
     }
 
     fn append(&self, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-        let mut input = bytes;
-        let root = binary_object(&mut input, 0)?;
-        ensure!(
-            input.is_empty() && root.fields.len() == 1,
-            "Invalid shortcuts.vdf root"
-        );
+        let root = shortcut_root(bytes)?;
         let entries = root.get("shortcuts")?.object()?;
         let mut next = 0;
         let mut found = false;
@@ -133,6 +128,41 @@ impl Shortcut {
         out.extend(b"\0tags\0\x08\x08\x08\x08");
         Ok(Some(out))
     }
+}
+
+fn shortcut_root(bytes: &[u8]) -> Result<Object<'_>> {
+    let mut input = bytes;
+    let root = binary_object(&mut input, 0)?;
+    ensure!(
+        input.is_empty() && root.fields.len() == 1,
+        "Invalid shortcuts.vdf root"
+    );
+    Ok(root)
+}
+
+/// Absolute targets in the active user's non-Steam library. Treat the paths
+/// as hints only. Never interpret launch options or execute a command.
+pub(super) fn executables(root: &Path) -> Result<Vec<PathBuf>> {
+    let file = user_dir(root)?.join("config/shortcuts.vdf");
+    let Some(bytes) = read_file(&file)? else {
+        return Ok(Vec::new());
+    };
+    let shortcuts = shortcut_root(&bytes)?;
+    let entries = shortcuts.get("shortcuts")?.object()?;
+    Ok(entries
+        .fields
+        .values()
+        .filter_map(|value| {
+            let bytes = value.object().ok()?.get("exe").ok()?.string().ok()?;
+            let exe = str::from_utf8(bytes).ok()?;
+            let path = exe
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(exe);
+            let path = Path::new(path);
+            path.is_absolute().then(|| path.to_owned())
+        })
+        .collect())
 }
 
 // Steam and other shortcut editors use both quoted and unquoted paths.

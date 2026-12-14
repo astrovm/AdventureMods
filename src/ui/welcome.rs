@@ -64,7 +64,6 @@ struct GameCard {
     /// A snap can't open the Steam folder, so a game it can't find may still
     /// be installed.
     steam_blocked: bool,
-    offer_flatpak: bool,
 }
 
 impl GameCard {
@@ -76,11 +75,6 @@ impl GameCard {
         let mut card = Self {
             kind,
             state,
-            offer_flatpak: kind == GameKind::Shadow
-                && !options.iter().any(|option| {
-                    crate::steam::shadow::host_path(option.path())
-                        .ends_with(crate::steam::shadow::FLATPAK_DATA)
-                }),
             options,
             selected,
             modded: false,
@@ -178,7 +172,6 @@ impl GameCard {
 pub enum WelcomeAction {
     SetUp(Game),
     ChooseShadowFolder,
-    ChooseShadowFlatpak,
     GetShadow,
     GrantAccess(PathBuf),
     VerifyInSteam(GameKind),
@@ -190,6 +183,8 @@ pub struct WelcomeScreen {
     result: Option<DetectionResult>,
     cards: Vec<GameCard>,
     install_picker: Option<(usize, ChoiceDialog)>,
+    /// A folder the user just chose takes priority over the old card on rescan.
+    pub(super) chosen_shadow_folder: Option<PathBuf>,
     /// The game in focus: its tile is large and its buttons show.
     selected: usize,
     /// Focus the selected game's main button on the next frame.
@@ -203,11 +198,14 @@ pub struct WelcomeScreen {
 impl WelcomeScreen {
     pub fn set_result(&mut self, result: DetectionResult) {
         // Keep the install each card had chosen, when it is still there.
-        let previous: Vec<_> = self
+        let mut previous: HashMap<_, _> = self
             .cards
             .iter()
             .filter_map(|card| Some((card.kind, card.selected_option()?.clone())))
             .collect();
+        if let Some(folder) = self.chosen_shadow_folder.take() {
+            previous.insert(GameKind::Shadow, GameInstallOption::Detected(folder));
+        }
         self.cards = build_game_cards(&result);
         if self.result.is_none() {
             // Start on the first game there is something to do with.
@@ -218,7 +216,7 @@ impl WelcomeScreen {
                 .unwrap_or(0);
         }
         for card in &mut self.cards {
-            if let Some((_, option)) = previous.iter().find(|(kind, _)| *kind == card.kind)
+            if let Some(option) = previous.get(&card.kind)
                 && let Some(index) = card
                     .options
                     .iter()
@@ -410,7 +408,14 @@ impl WelcomeScreen {
             && let Some(option) = card.selected_option()
         {
             ui.allocate_ui(Vec2::new(ui.available_width().min(520.0), 0.0), |ui| {
-                if widgets::choice_row(ui, tr!("Installation"), &option.selector_label())
+                // The row truncates long paths. The picker still shows each full path.
+                let label = option.selector_label();
+                let summary = if Path::new(&label).ends_with(crate::steam::shadow::FLATPAK_DATA) {
+                    "Flatpak"
+                } else {
+                    &label
+                };
+                if widgets::choice_row(ui, tr!("Installation"), summary)
                     .on_hover_text(tr!("Choose which installation to set up"))
                     .clicked()
                 {
@@ -429,9 +434,6 @@ impl WelcomeScreen {
                 }
                 if choose.clicked() {
                     action = Some(WelcomeAction::ChooseShadowFolder);
-                }
-                if widgets::button(ui, tr!("Choose Flatpak Folder"), ButtonKind::Normal).clicked() {
-                    action = Some(WelcomeAction::ChooseShadowFlatpak);
                 }
                 if widgets::button(ui, tr!("Get Shadow Recompiled"), ButtonKind::Normal).clicked() {
                     action = Some(WelcomeAction::GetShadow);
@@ -459,12 +461,6 @@ impl WelcomeScreen {
                     && widgets::button(ui, tr!("Choose Folder"), ButtonKind::Normal).clicked()
                 {
                     action = Some(WelcomeAction::ChooseShadowFolder);
-                }
-                if card.offer_flatpak
-                    && widgets::button(ui, tr!("Choose Flatpak Folder"), ButtonKind::Normal)
-                        .clicked()
-                {
-                    action = Some(WelcomeAction::ChooseShadowFlatpak);
                 }
             });
         }
@@ -540,15 +536,18 @@ fn paint_tile(
     }
     painter.rect_filled(rect, radius, theme::CARD);
     if let Some(texture) = images.get(ui.ctx(), cover_resource(card.kind)) {
-        let light = if card.state == CardState::Missing {
-            90.0
-        } else {
-            170.0 + 85.0 * selected.max(highlight)
+        let focus = selected.max(highlight);
+        let light = match (card.state, card.kind) {
+            // The folder and download buttons work before the first install.
+            (CardState::Missing, GameKind::Shadow) => egui::lerp(90.0..=255.0, focus),
+            (CardState::Missing, _) => 90.0,
+            _ => egui::lerp(170.0..=255.0, focus),
         };
         paint_cover(
             ui,
             rect,
             &texture,
+            images,
             card.kind,
             Color32::from_gray(light as u8),
         );
@@ -563,34 +562,38 @@ fn paint_tile(
     }
 }
 
-/// The Linux installer supplies square art. Crop it like a Steam header and
-/// draw the title at the current display scale so it stays sharp on the Deck.
+/// Keep the official logo on the left and the character on the right.
+/// Both the home screen and the final setup screen use a 460:215 card.
 pub(super) fn paint_cover(
     ui: &Ui,
     rect: egui::Rect,
     texture: &egui::TextureHandle,
+    images: &mut ImageCache,
     kind: GameKind,
     tint: Color32,
 ) {
+    let mut crop = cover_uv(texture.aspect_ratio(), rect.aspect_ratio());
+    if kind == GameKind::Shadow {
+        crop = crop.translate(Vec2::new(0.02 - crop.left(), 0.0));
+    }
     egui::Image::new(texture)
-        .uv(cover_uv(texture.aspect_ratio(), rect.aspect_ratio()))
+        .uv(crop)
         .corner_radius(14)
         .tint(tint)
         .paint_at(ui, rect);
-    if kind == GameKind::Shadow {
-        let center = rect.left_center() + Vec2::new(rect.width() * 0.69, 0.0);
-        for (line, offset, size) in [("SHADOW", -0.065, 0.104), ("RECOMPILED", 0.15, 0.062)] {
-            let font = theme::font(ui.ctx(), rect.width() * size, theme::heavy());
-            let pos = center + Vec2::new(0.0, rect.height() * offset);
-            ui.painter().text(
-                pos + Vec2::splat(2.0),
-                egui::Align2::CENTER_CENTER,
-                line,
-                font.clone(),
-                Color32::BLACK,
-            );
-            ui.painter()
-                .text(pos, egui::Align2::CENTER_CENTER, line, font, tint);
+    if kind == GameKind::Shadow
+        && let Some(logo) = images.get(ui.ctx(), images::SHADOW_LOGO)
+    {
+        let width = rect.width() * 0.43;
+        let size = Vec2::new(width, width / logo.aspect_ratio());
+        let top_left =
+            rect.left_top() + Vec2::new(rect.width() * 0.025, rect.height() * 0.4 - size.y * 0.5);
+        // The logo has a translucent white outline. Reinforce it so the
+        // dark letters stay legible against red, even on the small cards.
+        let image = egui::Image::new(&logo).tint(tint);
+        let title = egui::Rect::from_min_size(top_left, size);
+        for _ in 0..3 {
+            image.paint_at(ui, title);
         }
     }
 }
@@ -681,69 +684,136 @@ fn build_game_cards(result: &DetectionResult) -> Vec<GameCard> {
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::*;
 
     #[test]
-    fn shadow_cover_has_a_legible_title_and_shadow_at_different_sizes() {
+    fn shadow_cover_uses_the_project_logo_and_keeps_the_face_visible() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let texture = ctx.load_texture(
-            "art",
-            egui::ColorImage::filled([32, 32], Color32::GRAY),
-            Default::default(),
-        );
-        for (kind, width, height) in [
-            (GameKind::SADX, 300., 140.),
-            (GameKind::Shadow, 200., 100.),
-            (GameKind::Shadow, 400., 200.),
+        let mut images = ImageCache::new(&ctx);
+        use egui::emath::GuiRounding as _;
+        for (kind, width) in [
+            (GameKind::Shadow, 200.),
+            (GameKind::Shadow, 460.),
+            (GameKind::Shadow, 700.),
+            (GameKind::SADX, 460.),
+            (GameKind::SA2, 460.),
         ] {
-            let rect = egui::Rect::from_min_size(egui::pos2(35., 50.), Vec2::new(width, height));
+            let card = GameCard::new(kind, CardState::Detected, Vec::new());
+            let rect = egui::Rect::from_min_size(egui::pos2(12., 20.), tile_size(width));
             let mut frame = ctx.run_ui(Default::default(), |ui| {
-                paint_cover(ui, rect, &texture, kind, Color32::WHITE);
+                paint_tile(ui, rect, &card, &mut images, 1.0, 0.0);
             });
-            let text: Vec<_> = frame
+            let textures = std::mem::take(&mut frame.textures_delta.set);
+            frame.textures_delta.clear();
+            if width == 200. {
+                let logo = images.get(&ctx, images::SHADOW_LOGO).expect("logo");
+                let delta = &textures[&logo.id()][0];
+                assert_eq!(
+                    delta.options.mipmap_mode,
+                    Some(egui::TextureFilter::Linear),
+                    "Logo must use mipmaps when shown on a small tile"
+                );
+            }
+            assert!(
+                !frame
+                    .shapes
+                    .iter()
+                    .any(|clip| matches!(clip.shape, egui::Shape::Text(_))),
+                "a cover should not typeset its own title"
+            );
+            let layers: Vec<_> = frame
                 .shapes
                 .iter()
-                .filter_map(|clip| {
-                    if let egui::Shape::Text(label) = &clip.shape {
-                        Some(label)
-                    } else {
-                        None
-                    }
+                .filter_map(|clip| match &clip.shape {
+                    egui::Shape::Rect(layer) if layer.brush.is_some() => Some(layer),
+                    _ => None,
                 })
                 .collect();
-            if kind == GameKind::SADX {
-                assert!(text.is_empty());
-            } else {
-                assert_eq!(text.len(), 4);
-                let scale = width / 200.;
-                for (labels, title, y, size) in [
-                    (&text[..2], "SHADOW", 43.5, 20.8),
-                    (&text[2..], "RECOMPILED", 65., 12.4),
-                ] {
-                    let center = rect.min + Vec2::new(138., y) * scale;
-                    for (label, offset, color) in [
-                        (labels[0], 2., Color32::BLACK),
-                        (labels[1], 0., Color32::WHITE),
-                    ] {
-                        assert_eq!(label.galley.text(), title);
-                        assert_eq!(label.fallback_color, color);
-                        let font = &label.galley.job.sections[0].format.font_id;
-                        assert!((font.size - size * scale).abs() < 0.1);
-                        assert_eq!(font.family, theme::heavy());
-                        let actual = label.pos + label.galley.size() * 0.5;
-                        assert!(
-                            actual.distance(center + Vec2::splat(offset)) < 1.0,
-                            "{title} at {actual:?}"
-                        );
-                        assert!(rect.contains_rect(label.visual_bounding_rect()));
-                    }
+            assert_eq!(layers[0].rect, rect.round_to_pixels(1.));
+            if kind != GameKind::Shadow {
+                assert_eq!(layers.len(), 1);
+                continue;
+            }
+            assert_eq!(layers.len(), 4);
+            assert!(layers[1..].iter().all(|layer| layer.rect == layers[1].rect));
+            let crop = layers[0].brush.as_ref().expect("art").uv;
+            // The eye is 61% across the wide illustration, safely to the
+            // right of the logo in the narrower 460:215 cover.
+            let eye = (0.61 - crop.left()) / crop.width();
+            assert!((0.77..0.9).contains(&eye), "{eye}");
+            let logo = layers[1].rect;
+            assert!(rect.contains_rect(logo));
+            // Keep the title inside the clear area to the left of the handlebars.
+            let handle = rect.left() + (0.342 - crop.left()) / crop.width() * width;
+            assert!(logo.right() < handle);
+            assert!(logo.width() > width * 0.4);
+            assert!((logo.aspect_ratio() - 4000. / 1500.).abs() < 0.09);
+            assert!(((logo.center().y - rect.top()) / rect.height() - 0.4).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn missing_shadow_lights_up_when_its_folder_action_is_available() {
+        let ctx = egui::Context::default();
+        let mut images = ImageCache::with_decoder(&ctx, |_| {
+            Ok(egui::ColorImage::filled([32, 12], Color32::WHITE))
+        });
+        for (kind, selected, highlight, shade) in [
+            (GameKind::Shadow, 0., 0., 90),
+            (GameKind::Shadow, 1., 0., 255),
+            (GameKind::Shadow, 0., 1., 255),
+            (GameKind::SADX, 1., 0., 90),
+            (GameKind::SA2, 1., 0., 90),
+        ] {
+            let card = GameCard::new(kind, CardState::Missing, Vec::new());
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, tile_size(320.));
+                paint_tile(ui, rect, &card, &mut images, selected, highlight);
+            });
+            frame.textures_delta.clear();
+            let mut layers = 0;
+            for clip in &frame.shapes {
+                if let egui::Shape::Rect(layer) = &clip.shape
+                    && layer.brush.is_some()
+                {
+                    assert_eq!(
+                        layer.fill,
+                        Color32::from_gray(shade),
+                        "{kind:?} selection {selected}, highlight {highlight}"
+                    );
+                    layers += 1;
                 }
             }
-            frame.textures_delta.clear();
+            assert!(layers > 0);
         }
+    }
+
+    #[test]
+    fn shadow_still_shows_its_artwork_if_the_logo_cannot_load() {
+        let ctx = egui::Context::default();
+        let mut images = ImageCache::with_decoder(&ctx, |resource| {
+            anyhow::ensure!(resource != images::SHADOW_LOGO, "missing logo");
+            images::decode(resource)
+        });
+        let card = GameCard::new(GameKind::Shadow, CardState::Detected, Vec::new());
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, tile_size(460.0));
+            paint_tile(ui, rect, &card, &mut images, 1., 0.);
+        });
+        frame.textures_delta.clear();
+        assert!(images.failed(images::SHADOW_LOGO));
+        assert_eq!(
+            frame
+                .shapes
+                .iter()
+                .filter(|clip| matches!(&clip.shape,
+            egui::Shape::Rect(layer) if layer.brush.is_some()))
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1080,6 +1150,40 @@ mod tests {
     }
 
     #[test]
+    fn shadow_shows_flatpak_in_the_row_and_the_full_path_in_the_picker() {
+        let native = "/games/shadow";
+        let data = "/home/test/.var/app/io.github.foxworkshop.shadowrecomp/data";
+        let mut view = harness(Some(DetectionResult {
+            games: vec![game(GameKind::Shadow, native), game(GameKind::Shadow, data)],
+            ..Default::default()
+        }));
+        assert_eq!(
+            view.get_by_label("Installation")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some(native)
+        );
+        view.get_by_label("Installation").click();
+        view.run_steps(4);
+        view.get_by_label(data).click();
+        view.run_steps(4);
+        assert_eq!(
+            view.get_by_label("Installation")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("Flatpak")
+        );
+        view.get_by_label("Set Up").click();
+        view.run_steps(4);
+        assert_eq!(
+            view.state().actions,
+            [WelcomeAction::SetUp(game(GameKind::Shadow, data))]
+        );
+    }
+
+    #[test]
     fn the_install_picker_switches_the_card_to_another_install() {
         let mut harness = harness(Some(DetectionResult {
             games: vec![game(GameKind::SA2, "/games/sa2")],
@@ -1208,12 +1312,14 @@ mod tests {
     }
 
     #[test]
-    fn detected_shadow_offers_the_other_folder_and_avoids_a_redundant_grant() {
+    fn detected_shadow_keeps_one_picker_for_either_installation() {
         let mut view = harness(Some(DetectionResult {
             games: vec![game(GameKind::Shadow, "/games/ShadowRecomp")],
             ..Default::default()
         }));
-        for label in ["Set Up", "Choose Folder", "Choose Flatpak Folder"] {
+        assert!(view.query_by_label("Choose Flatpak Folder").is_none());
+        assert_eq!(view.query_all_by_label("Choose Folder").count(), 1);
+        for label in ["Set Up", "Choose Folder"] {
             view.get_by_label(label).click();
             view.run_steps(4);
         }
@@ -1222,7 +1328,6 @@ mod tests {
             [
                 WelcomeAction::SetUp(game(GameKind::Shadow, "/games/ShadowRecomp")),
                 WelcomeAction::ChooseShadowFolder,
-                WelcomeAction::ChooseShadowFlatpak
             ]
         );
         let flatpak = game(
@@ -1235,7 +1340,7 @@ mod tests {
         });
         view.run_steps(4);
         assert!(view.query_by_label("Choose Flatpak Folder").is_none());
-        view.get_by_label("Choose Folder");
+        assert_eq!(view.query_all_by_label("Choose Folder").count(), 1);
         view.get_by_label("Set Up").click();
         view.run_steps(4);
         assert_eq!(

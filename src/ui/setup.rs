@@ -1360,6 +1360,7 @@ impl SetupFlow {
                     ui,
                     rect,
                     &texture,
+                    images,
                     self.game.kind,
                     egui::Color32::WHITE,
                 );

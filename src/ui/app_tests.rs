@@ -1226,7 +1226,7 @@ fn shadow_restore_dialog_explains_what_is_kept() {
 }
 
 #[test]
-fn shadow_flatpak_picker_opens_the_hidden_data_folder() -> anyhow::Result<()> {
+fn shadow_picker_also_accepts_and_remembers_flatpak_data() -> anyhow::Result<()> {
     let fixture = Fixture::new(&[]);
     let data = fixture
         .library
@@ -1235,12 +1235,7 @@ fn shadow_flatpak_picker_opens_the_hidden_data_folder() -> anyhow::Result<()> {
     let mut services = fixture.services();
     let grant = data.clone();
     services.pick_folder = Rc::new(move |initial| {
-        assert_eq!(
-            initial,
-            crate::path_display::user_home()
-                .expect("home")
-                .join(".var/app/io.github.foxworkshop.shadowrecomp/data")
-        );
+        assert_eq!(initial, crate::path_display::user_home().expect("home"));
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Some(grant.clone())).expect("send folder");
         rx
@@ -1248,7 +1243,9 @@ fn shadow_flatpak_picker_opens_the_hidden_data_folder() -> anyhow::Result<()> {
     let mut harness = harness(AdventureModsApp::new(services, Some(fixture.settings())));
     run_until(&mut harness, "initial scan", scanned);
     press(&mut harness, "Shadow Recompiled");
-    press(&mut harness, "Choose Flatpak Folder");
+    assert_eq!(harness.query_all_by_label("Choose Folder").count(), 1);
+    assert!(harness.query_by_label("Choose Flatpak Folder").is_none());
+    press(&mut harness, "Choose Folder");
     run_until(&mut harness, "grant", |app| {
         scanned(app) && app.setup.is_some()
     });
@@ -1260,6 +1257,44 @@ fn shadow_flatpak_picker_opens_the_hidden_data_folder() -> anyhow::Result<()> {
         config::load_extra_library_paths(Some(&fixture.settings())),
         [fixture.library, data]
     );
+    Ok(())
+}
+
+#[test]
+fn shadow_keeps_the_folder_just_chosen_after_going_back_and_rescanning() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let native = &fixture.library;
+    std::fs::create_dir_all(native)?;
+    std::fs::write(native.join("ShadowRecomp"), b"\x7fELF")?;
+    let flatpak = native.join(shadow::FLATPAK_DATA);
+    std::fs::create_dir_all(flatpak.join("game"))?;
+    let mut services = fixture.services();
+    services.detect_games = |grants| DetectionResult {
+        games: shadow::detect(None, grants),
+        ..Default::default()
+    };
+    let mut view = harness(AdventureModsApp::new(services, Some(fixture.settings())));
+    run_until(&mut view, "initial scan", scanned);
+    for folder in [&flatpak, native] {
+        *fixture.folder.borrow_mut() = Some(folder.clone());
+        press(&mut view, "Choose Folder");
+        run_until(&mut view, "open folder", |app| {
+            scanned(app) && app.setup.is_some()
+        });
+        assert_eq!(
+            &view.state().setup.as_ref().expect("setup").game().path,
+            folder
+        );
+        press(&mut view, "Back");
+        run_until(&mut view, "scan after Back", scanned);
+        press(&mut view, "Set Up");
+        assert_eq!(
+            &view.state().setup.as_ref().expect("reopened").game().path,
+            folder
+        );
+        press(&mut view, "Back");
+        run_until(&mut view, "second scan", scanned);
+    }
     Ok(())
 }
 
@@ -1550,14 +1585,7 @@ fn desktop_controls_are_named_and_fit_at_maximum_zoom_in_all_languages() -> anyh
         run_until(&mut view, "scan", scanned);
         assert_eq!(view.ctx.zoom_factor(), MAX_ZOOM);
         press(&mut view, "Shadow Recompiled");
-        check(
-            &view,
-            &[
-                "Choose Folder",
-                "Choose Flatpak Folder",
-                "Get Shadow Recompiled",
-            ],
-        );
+        check(&view, &["Choose Folder", "Get Shadow Recompiled"]);
         *fixture.folder.borrow_mut() = Some(game);
         press(&mut view, tr!("Choose Folder"));
         run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
