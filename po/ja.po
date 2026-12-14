@@ -149,7 +149,7 @@ msgstr "ゲームを選んでください"
 msgid "No supported games detected. Pass --game and --game-path."
 msgstr "対応しているゲームが見つかりません。--game と --game-path を指定してください。"
 
-#: src/cli.rs
+#: src/cli.rs src/ui/welcome.rs
 msgid "Select installation"
 msgstr "インストール先を選んでください"
 
@@ -1360,6 +1360,10 @@ msgstr "ダウンロード中…"
 #, rust-format
 msgid "{path} (Needs access)"
 msgstr "{path}（アクセスが必要）"
+
+#: src/ui/welcome.rs
+msgid "That installation is no longer available."
+msgstr "そのインストール先は現在使用できません。"
 
 #: src/ui/welcome.rs
 msgid "Install it in Steam, then scan again."

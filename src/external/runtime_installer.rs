@@ -98,14 +98,22 @@ fn dependencies_ready(path: &Path, bytes: &[u8], required: &[&str]) -> bool {
         })
 }
 
+fn document_ready(root: &Path, name: &str, bytes: &[u8], files: &[&str]) -> bool {
+    if name.ends_with(".deps.json") {
+        return dependencies_ready(root, bytes, files);
+    }
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .is_ok_and(|doc| doc["runtimeOptions"]["tfm"].is_string())
+}
+
 fn framework_ready(path: &Path, files: &[&str]) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir())
         && files.iter().all(|name| {
             let file = path.join(name);
             usable_file(&file)
-                && (!name.ends_with(".deps.json")
+                && (!name.ends_with(".json")
                     || std::fs::read(&file)
-                        .is_ok_and(|bytes| dependencies_ready(path, &bytes, files)))
+                        .is_ok_and(|bytes| document_ready(path, name, &bytes, files)))
         })
 }
 
@@ -161,6 +169,15 @@ fn broken_host(dotnet: &Path) -> Option<semver::Version> {
     (!framework_ready(&path, files)).then_some(version)
 }
 
+fn host_error(dotnet: &Path, version: &semver::Version) -> anyhow::Error {
+    let message = trf!(
+        "Repair the incomplete .NET host in {path} and try again.",
+        path =
+            crate::path_display::display_path(&dotnet.join("host/fxr").join(version.to_string()))
+    );
+    anyhow::anyhow!(message)
+}
+
 /// Only a complete newest release patch counts. A more recent host in an
 /// unrelated major cannot be repaired by installing the supported packages.
 fn installed_dotnet_versions(prefix: &Path) -> Result<Vec<DotnetVersion>> {
@@ -171,13 +188,7 @@ fn installed_dotnet_versions(prefix: &Path) -> Result<Vec<DotnetVersion>> {
             .iter()
             .all(|&major| version.major > u64::from(major))
     {
-        let message = trf!(
-            "Repair the incomplete .NET host in {path} and try again.",
-            path = crate::path_display::display_path(
-                &dotnet.join("host/fxr").join(version.to_string())
-            )
-        );
-        anyhow::bail!(message);
+        return Err(host_error(&dotnet, version));
     }
     let mut newest = std::collections::BTreeMap::new();
     for (dir, _) in FRAMEWORKS {
@@ -356,6 +367,10 @@ fn install_from_staging(prefix: &Path, installer_dir: &Path) -> Result<()> {
     }
     // The newer host installed by the second package can supersede an
     // incomplete preview. Judge the active host only after both installs.
+    let dotnet = dotnet_dir(prefix);
+    if let Some(version) = broken_host(&dotnet) {
+        return Err(host_error(&dotnet, &version));
+    }
     let missing = missing_dotnet_majors(prefix);
     anyhow::ensure!(
         missing.is_empty(),
@@ -417,6 +432,7 @@ fn move_dotnet_into_place(staging: &Path, dotnet: &Path) -> Result<()> {
             }
             std::fs::create_dir_all(dotnet.join(dir))?;
             install_missing(&source, &target)?;
+            repair_documents(&source, &target, files)?;
             anyhow::ensure!(
                 framework_ready(&target, files),
                 "Incomplete .NET framework at {}",
@@ -451,6 +467,41 @@ fn install_missing(from: &Path, to: &Path) -> Result<()> {
             "Unexpected link in .NET package"
         );
         install_missing(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+// Check the installed manifests after the binaries have been restored.
+// Replace a damaged document only when the official replacement validates
+// against this exact directory. Leave valid configuration changes in place.
+fn repair_documents(source: &Path, target: &Path, files: &[&str]) -> Result<()> {
+    for name in files.iter().filter(|name| name.ends_with(".json")) {
+        let staged = source.join(name);
+        if !staged.try_exists()? {
+            // install_missing already moved this file into place.
+            continue;
+        }
+        let installed = target.join(name);
+        let meta = installed.symlink_metadata()?;
+        anyhow::ensure!(
+            meta.is_file(),
+            "Expected a regular file at {}",
+            installed.display()
+        );
+        if document_ready(target, name, &std::fs::read(&installed)?, files) {
+            continue;
+        }
+        anyhow::ensure!(
+            !meta.permissions().readonly(),
+            "File is read-only: {}",
+            installed.display()
+        );
+        anyhow::ensure!(
+            document_ready(target, name, &std::fs::read(&staged)?, files),
+            "Incomplete .NET framework at {}",
+            target.display()
+        );
+        std::fs::rename(staged, installed)?;
     }
     Ok(())
 }
@@ -503,6 +554,8 @@ mod tests {
                     });
                     std::fs::write(path.join(file), deps.to_string())?;
                     std::fs::write(path.join("Other.dll"), b"test DLL")?;
+                } else if file.ends_with(".runtimeconfig.json") {
+                    std::fs::write(path.join(file), br#"{"runtimeOptions":{"tfm":"net8.0"}}"#)?;
                 } else {
                     std::fs::write(path.join(file), b"test DLL")?;
                 }
@@ -754,6 +807,92 @@ mod tests {
     }
 
     #[test]
+    fn shadow_runtime_replaces_truncated_framework_documents() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let prefix = tmp.path();
+        let dotnet = dotnet_dir(prefix);
+        let staged = prefix.join("staged");
+        add_runtime(prefix, "8.0.5");
+        add_runtime(prefix, "10.0.5");
+        for name in ["Microsoft.NETCore.App", "Microsoft.WindowsDesktop.App"] {
+            for suffix in ["deps.json", "runtimeconfig.json"] {
+                let manifest = dotnet
+                    .join("shared")
+                    .join(name)
+                    .join("10.0.5")
+                    .join(format!("{name}.{suffix}"));
+                let original = fs::read(&manifest)?;
+                fs::write(&manifest, b"{\"runtime")?;
+                assert!(!is_dotnet_installed(prefix));
+                write_test_frameworks(&staged, "10.0.5")?;
+                move_dotnet_into_place(&staged, &dotnet)?;
+                assert!(is_dotnet_installed(prefix));
+                assert_eq!(fs::read(manifest)?, original);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_leaves_valid_and_protected_documents_alone() -> Result<()> {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir()?;
+        let dotnet = dotnet_dir(tmp.path());
+        let staged = tmp.path().join("staged");
+        let (folder, files) = FRAMEWORKS[2];
+        let path = Path::new(folder).join("10.0.5");
+        let target = dotnet.join(&path);
+        let source = staged.join(&path);
+        write_test_frameworks(&staged, "10.0.5")?;
+        write_test_frameworks(&dotnet, "10.0.5")?;
+        let cfg = target.join("Microsoft.WindowsDesktop.App.runtimeconfig.json");
+        let deps = target.join("Microsoft.WindowsDesktop.App.deps.json");
+        let custom = br#"{"runtimeOptions":{"tfm":"net10.0","custom":true}}"#;
+        fs::write(&cfg, custom)?;
+        fs::write(&deps, b"truncated")?;
+        fs::set_permissions(&deps, fs::Permissions::from_mode(0o444))?;
+        let error = repair_documents(&source, &target, files).expect_err("read-only deps");
+        assert!(error.to_string().contains("read-only"));
+        assert_eq!(fs::read(&deps)?, b"truncated");
+        fs::remove_file(&deps)?;
+        symlink(&cfg, &deps)?;
+        assert!(repair_documents(&source, &target, files).is_err());
+        assert!(deps.is_symlink());
+        fs::remove_file(&deps)?;
+        fs::write(&deps, b"truncated")?;
+        let binary = target.join("Other.dll");
+        fs::remove_file(&binary)?;
+        let error = repair_documents(&source, &target, files).expect_err("missing native DLL");
+        assert!(error.to_string().contains("Incomplete"));
+        assert_eq!(fs::read(&deps)?, b"truncated");
+        fs::write(binary, b"restored")?;
+        repair_documents(&source, &target, files)?;
+        assert_eq!(fs::read(&cfg)?, custom);
+        assert!(framework_ready(&target, files));
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_reports_the_host_still_blocking_after_both_downloads() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let (game, compat) = fake_sa2_install(tmp.path());
+        let prefix = compat.join("pfx");
+        let broken = dotnet_dir(&prefix).join("host/fxr/10.0.17-preview.1");
+        fs::create_dir_all(&broken)?;
+        let _lock = crate::test_env::lock();
+        serve_dotnet_zips(tmp.path(), |_, major| format!("{major}.0.16"));
+        let result = install_runtimes(&game, 213610);
+        clear_dotnet_overrides();
+        let error = result.expect_err("incomplete preview").to_string();
+        assert!(error.contains("host/fxr/10.0.17-preview.1"), "{error}");
+        assert!(broken.is_dir());
+        Ok(())
+    }
+
+    #[test]
     fn shadow_runtime_repairs_the_other_empty_desktop_dlls_in_a_damaged_patch() -> Result<()> {
         use std::fs;
         for also_missing in [true, false] {
@@ -834,6 +973,26 @@ mod tests {
         assert_eq!(fs::read(dotnet.join(fxr))?, original);
         assert!(fs::read(tmp.path().join("unrelated"))?.is_empty());
         assert!(fs::read(dotnet.join("host/fxr/10.0.4/empty"))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_reports_an_unrepairable_read_only_host() -> Result<()> {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir()?;
+        let installed = tmp.path().join("installed");
+        let staged = tmp.path().join("staged");
+        write_test_frameworks(&staged, "10.0.5")?;
+        let host = installed.join("host/fxr/10.0.5");
+        fs::create_dir_all(&host)?;
+        let file = host.join("hostfxr.dll");
+        fs::write(&file, [])?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444))?;
+        let error = move_dotnet_into_place(&staged, &installed).expect_err("protected host");
+        assert!(error.to_string().contains("host/fxr/10.0.5"));
+        assert!(fs::read(file)?.is_empty());
         Ok(())
     }
 
@@ -1020,6 +1179,7 @@ case "$archive" in
             echo "$version" > "$dest/shared/Microsoft.NETCore.App/$version/$file"
         done
         echo '{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Core":{"runtime":{"System.Private.CoreLib.dll":{}},"native":{"coreclr.dll":{},"hostpolicy.dll":{}}}}}}' > "$dest/shared/Microsoft.NETCore.App/$version/Microsoft.NETCore.App.deps.json"
+        echo '{"runtimeOptions":{"tfm":"net8.0"}}' > "$dest/shared/Microsoft.NETCore.App/$version/Microsoft.NETCore.App.runtimeconfig.json"
         echo "$version" > "$dest/dotnet.exe" ;;
     */windowsdesktop-runtime-*)
         mkdir -p "$dest/shared/Microsoft.WindowsDesktop.App/$version"
@@ -1027,7 +1187,8 @@ case "$archive" in
                     Microsoft.WindowsDesktop.App.deps.json Microsoft.WindowsDesktop.App.runtimeconfig.json; do
             echo "$version" > "$dest/shared/Microsoft.WindowsDesktop.App/$version/$file"
         done
-        echo '{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Desktop":{"runtime":{"PresentationCore.dll":{},"PresentationFramework.dll":{},"System.Windows.Forms.dll":{}},"native":{}}}}}' > "$dest/shared/Microsoft.WindowsDesktop.App/$version/Microsoft.WindowsDesktop.App.deps.json" ;;
+        echo '{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Desktop":{"runtime":{"PresentationCore.dll":{},"PresentationFramework.dll":{},"System.Windows.Forms.dll":{}},"native":{}}}}}' > "$dest/shared/Microsoft.WindowsDesktop.App/$version/Microsoft.WindowsDesktop.App.deps.json"
+        echo '{"runtimeOptions":{"tfm":"net8.0"}}' > "$dest/shared/Microsoft.WindowsDesktop.App/$version/Microsoft.WindowsDesktop.App.runtimeconfig.json" ;;
 esac
 "#,
         )

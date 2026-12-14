@@ -152,7 +152,7 @@ msgstr ""
 msgid "No supported games detected. Pass --game and --game-path."
 msgstr ""
 
-#: src/cli.rs
+#: src/cli.rs src/ui/welcome.rs
 msgid "Select installation"
 msgstr ""
 
@@ -1357,6 +1357,10 @@ msgstr ""
 #: src/ui/welcome.rs
 #, rust-format
 msgid "{path} (Needs access)"
+msgstr ""
+
+#: src/ui/welcome.rs
+msgid "That installation is no longer available."
 msgstr ""
 
 #: src/ui/welcome.rs

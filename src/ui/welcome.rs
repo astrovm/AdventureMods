@@ -60,6 +60,9 @@ struct GameCard {
     state: CardState,
     options: Vec<GameInstallOption>,
     selected: usize,
+    // Retain the requested path if a drive disappears. Never use a different
+    // installation simply because it is the only one still available.
+    chosen: Option<GameInstallOption>,
     modded: bool,
     steam_repair: bool,
     /// A snap can't open the Steam folder, so a game it can't find may still
@@ -78,6 +81,7 @@ impl GameCard {
             state,
             options,
             selected,
+            chosen: None,
             modded: false,
             steam_repair: false,
             steam_blocked: false,
@@ -87,13 +91,14 @@ impl GameCard {
     }
 
     fn select(&mut self, index: usize) {
-        if index < self.options.len() {
+        if let Some(option) = self.options.get(index) {
             self.selected = index;
+            self.chosen = Some(option.clone());
             self.refresh();
         }
     }
 
-    fn select_option(&mut self, option: &GameInstallOption) {
+    fn select_option(&mut self, option: &GameInstallOption, explicit: bool) {
         if let Some(index) = self.options.iter().position(|candidate| {
             // A rescan may retain a portal grant in place of the same host path.
             if self.kind == GameKind::Shadow {
@@ -102,7 +107,12 @@ impl GameCard {
                 candidate == option
             }
         }) {
-            self.select(index);
+            self.selected = index;
+            self.chosen = explicit.then(|| self.options[index].clone());
+            self.refresh();
+        } else if explicit {
+            self.chosen = Some(option.clone());
+            self.refresh();
         }
     }
 
@@ -118,13 +128,18 @@ impl GameCard {
     }
 
     fn selected_option(&self) -> Option<&GameInstallOption> {
-        self.options.get(self.selected)
+        self.options
+            .get(self.selected)
+            .filter(|option| self.chosen.as_ref().is_none_or(|chosen| chosen == *option))
     }
 
     /// A line under the name, only when the user has to do something the
     /// buttons don't already say.
     fn note(&self) -> Option<&'static str> {
         match self.selected_option() {
+            None if !self.options.is_empty() => {
+                Some(tr!("That installation is no longer available."))
+            }
             None if self.kind == GameKind::Shadow => Some(shadow::folder_hint()),
             None if self.steam_blocked => None,
             None => Some(tr!("Install it in Steam, then scan again.")),
@@ -234,13 +249,10 @@ impl WelcomeScreen {
     }
 
     pub fn set_result(&mut self, result: DetectionResult) {
-        // Keep the install each card had chosen, when it is still there.
-        let previous: HashMap<_, _> = self
-            .cards
-            .iter()
-            .filter_map(|card| Some((card.kind, card.selected_option()?.clone())))
-            .collect();
-        self.cards = build_game_cards(&result);
+        // Build cards in GameKind::ALL order on every scan. An automatic
+        // suggestion may change if its drive disappears. An explicit choice
+        // must never silently become a different copy.
+        let previous = std::mem::replace(&mut self.cards, build_game_cards(&result));
         if self.result.is_none() {
             // Start on the first game there is something to do with.
             self.selected = self
@@ -249,9 +261,15 @@ impl WelcomeScreen {
                 .position(|card| card.actions().is_some())
                 .unwrap_or(0);
         }
-        for card in &mut self.cards {
-            if let Some(option) = previous.get(&card.kind) {
-                card.select_option(option);
+        for (card, old) in self.cards.iter_mut().zip(previous) {
+            if let Some(option) = old.chosen.as_ref().or_else(|| old.selected_option()) {
+                // A folder access grant replaces the old inaccessible option.
+                card.select_option(
+                    option,
+                    old.chosen
+                        .as_ref()
+                        .is_some_and(GameInstallOption::is_accessible),
+                );
             }
         }
         self.result = Some(result);
@@ -269,7 +287,7 @@ impl WelcomeScreen {
         if let Some(picker) = &mut self.install_picker {
             match picker.dialog.show(ui.ctx()) {
                 Some(Answer::Button(option)) => {
-                    self.cards[picker.card].select_option(&picker.options[option]);
+                    self.cards[picker.card].select_option(&picker.options[option], true);
                     self.install_picker = None;
                 }
                 Some(Answer::Dismissed) => self.install_picker = None,
@@ -432,12 +450,14 @@ impl WelcomeScreen {
         if let Some(note) = card.note() {
             ui.label(RichText::new(note).color(theme::TEXT_DIM));
         }
-        if card.options.len() > 1
-            && let Some(option) = card.selected_option()
-        {
+        let choose_again = card.selected_option().is_none() && !card.options.is_empty();
+        if card.options.len() > 1 || choose_again {
             ui.allocate_ui(Vec2::new(ui.available_width().min(520.0), 0.0), |ui| {
                 // The row truncates long paths. The picker still shows each full path.
-                let label = option.selector_label();
+                let label = card
+                    .selected_option()
+                    .map(GameInstallOption::selector_label)
+                    .unwrap_or_else(|| tr!("Select installation").to_owned());
                 let summary = if Path::new(&label).ends_with(shadow::FLATPAK_DATA) {
                     "Flatpak"
                 } else {
@@ -452,7 +472,7 @@ impl WelcomeScreen {
             });
         }
         // A native game can live anywhere, even outside Steam libraries.
-        if card.kind == GameKind::Shadow && card.options.is_empty() {
+        if card.kind == GameKind::Shadow && card.selected_option().is_none() {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 let choose =
@@ -463,7 +483,10 @@ impl WelcomeScreen {
                 if choose.clicked() {
                     action = Some(WelcomeAction::ChooseShadowFolder);
                 }
-                if widgets::button(ui, tr!("Get Shadow Recompiled"), ButtonKind::Normal).clicked() {
+                if card.options.is_empty()
+                    && widgets::button(ui, tr!("Get Shadow Recompiled"), ButtonKind::Normal)
+                        .clicked()
+                {
                     action = Some(WelcomeAction::GetShadow);
                 }
             });
@@ -505,7 +528,7 @@ impl WelcomeScreen {
                     "install-picker",
                     trf!("{game} Installation", game = card.kind.name()),
                     options,
-                    Some(card.selected),
+                    (!choose_again).then_some(card.selected),
                 ),
             });
         }
@@ -1246,6 +1269,87 @@ mod tests {
         assert!(!screen.has_result());
         screen.set_result(DetectionResult::default());
         assert!(screen.card(GameKind::Shadow).selected_option().is_none());
+    }
+
+    #[test]
+    fn shadow_picker_does_not_fall_back_when_a_copy_disappears() {
+        let native = "/games/shadow";
+        let flatpak = "/home/test/.var/app/io.github.foxworkshop.shadowrecomp/data";
+        let first = DetectionResult {
+            games: vec![
+                game(GameKind::Shadow, native),
+                game(GameKind::Shadow, flatpak),
+            ],
+            ..Default::default()
+        };
+        let only = DetectionResult {
+            games: vec![game(GameKind::Shadow, native)],
+            ..Default::default()
+        };
+        let mut view = harness(Some(first.clone()));
+        view.get_by_label("Installation").click();
+        view.run_steps(4);
+        view.state_mut().screen.set_result(only.clone());
+        view.run_steps(4);
+        view.get_by_label(flatpak).click();
+        view.run_steps(4);
+        for _ in 0..2 {
+            assert!(view.query_by_label("Set Up").is_none());
+            view.get_by_label("Choose Folder");
+            view.get_by_label("Installation");
+            view.state_mut().screen.set_result(only.clone());
+            view.run_steps(4);
+        }
+        view.state_mut().screen.set_result(first);
+        view.run_steps(4);
+        assert_eq!(
+            view.state()
+                .screen
+                .card(GameKind::Shadow)
+                .selected_option()
+                .map(GameInstallOption::path),
+            Some(Path::new(flatpak))
+        );
+        view.state_mut().screen.set_result(only);
+        view.run_steps(4);
+        assert!(view.query_by_label("Set Up").is_none());
+        view.get_by_label("Installation").click();
+        view.run_steps(4);
+        view.get_by_label(native).click();
+        view.run_steps(4);
+        view.get_by_label("Set Up").click();
+        view.run_steps(4);
+        assert_eq!(
+            view.state().actions,
+            [WelcomeAction::SetUp(game(GameKind::Shadow, native))]
+        );
+    }
+
+    #[test]
+    fn shadow_picker_stays_available_when_all_drives_disappear() {
+        let native = "/games/shadow";
+        let mut view = harness(Some(DetectionResult {
+            games: vec![game(GameKind::Shadow, native)],
+            ..Default::default()
+        }));
+        view.state_mut()
+            .screen
+            .set_result(DetectionResult::default());
+        view.run_steps(4);
+        view.get_by_label("Choose Folder");
+        view.get_by_label("Get Shadow Recompiled");
+        assert!(view.query_by_label("Installation").is_none());
+        assert!(view.query_by_label("Set Up").is_none());
+        view.state_mut()
+            .screen
+            .choose_shadow_folder("/other/copy".into());
+        view.run_steps(4);
+        view.get_by_label("Set Up").click();
+        view.run_steps(4);
+        assert_eq!(
+            view.state().actions,
+            [WelcomeAction::SetUp(game(GameKind::Shadow, "/other/copy"))]
+        );
     }
 
     #[test]

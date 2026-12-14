@@ -150,7 +150,7 @@ msgstr "Elegí un juego"
 msgid "No supported games detected. Pass --game and --game-path."
 msgstr "No se detectaron juegos compatibles. Pasá --game y --game-path."
 
-#: src/cli.rs
+#: src/cli.rs src/ui/welcome.rs
 msgid "Select installation"
 msgstr "Elegí una instalación"
 
@@ -1364,6 +1364,10 @@ msgstr "Descargando…"
 #, rust-format
 msgid "{path} (Needs access)"
 msgstr "{path} (necesita acceso)"
+
+#: src/ui/welcome.rs
+msgid "That installation is no longer available."
+msgstr "Esa instalación ya no está disponible."
 
 #: src/ui/welcome.rs
 msgid "Install it in Steam, then scan again."

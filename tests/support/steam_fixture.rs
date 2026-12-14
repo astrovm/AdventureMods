@@ -281,6 +281,7 @@ fn write_dotnet_zip_contents(root: &Path) {
             let content: &[u8] = match file {
                 "Microsoft.NETCore.App.deps.json" => br#"{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Core":{"runtime":{"System.Private.CoreLib.dll":{}},"native":{"coreclr.dll":{},"hostpolicy.dll":{}}}}}}"#,
                 "Microsoft.WindowsDesktop.App.deps.json" => br#"{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Desktop":{"runtime":{"PresentationCore.dll":{},"PresentationFramework.dll":{},"System.Windows.Forms.dll":{}},"native":{}}}}}"#,
+                name if name.ends_with(".runtimeconfig.json") => br#"{"runtimeOptions":{"tfm":"net8.0"}}"#,
                 _ => b"test DLL",
             };
             write_file(&root.join(dir).join(version).join(file), content);
