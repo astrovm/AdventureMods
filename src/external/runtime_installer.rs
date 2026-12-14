@@ -98,20 +98,19 @@ fn installed_dotnet_versions(prefix: &Path) -> Vec<DotnetVersion> {
         for entry in entries.flatten() {
             let name = entry.file_name();
             if let Some(version) = name.to_str().and_then(parse_dotnet_version) {
-                let current = newest.entry(version.0).or_insert((version, name.clone()));
-                if version > current.0 {
-                    *current = (version, name);
-                }
+                let current = newest.entry(version.0).or_insert(version);
+                *current = (*current).max(version);
             }
         }
     }
     newest
         .into_values()
-        .filter_map(|(version, name)| {
+        .filter(|&(major, minor, patch)| {
+            // A preview with the same version number cannot satisfy a release request.
+            let name = format!("{major}.{minor}.{patch}");
             FRAMEWORKS
                 .iter()
                 .all(|(dir, files)| framework_ready(&dotnet.join(dir).join(&name), files))
-                .then_some(version)
         })
         .collect()
 }
@@ -451,6 +450,21 @@ mod tests {
 
     fn add_runtime(prefix: &Path, version: &str) {
         write_test_frameworks(&dotnet_dir(prefix), version).expect("create test framework");
+    }
+
+    #[test]
+    fn preview_frameworks_cannot_stand_in_for_the_release_or_mask_its_missing_files() -> Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let prefix = tmp.path();
+        add_runtime(prefix, "8.0.5");
+        add_runtime(prefix, "10.0.0-preview.7");
+        assert_eq!(missing_dotnet_majors(prefix), [10]);
+        add_runtime(prefix, "10.0.0");
+        assert!(is_dotnet_installed(prefix));
+        std::fs::remove_file(dotnet_dir(prefix).join("host/fxr/10.0.0/hostfxr.dll"))?;
+        assert_eq!(missing_dotnet_majors(prefix), [10]);
+        Ok(())
     }
 
     #[test]
