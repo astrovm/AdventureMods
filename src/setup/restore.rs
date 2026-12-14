@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::steam::game::GameKind;
+use crate::steam::game::{Game, GameKind};
 use crate::{tr, trf};
 
 use super::common::{find_file_icase, sadx_data_dir};
@@ -54,6 +54,21 @@ pub fn is_modded(game_path: &Path, game_kind: GameKind) -> bool {
         || data_dll_paths(game_path, game_kind).is_some_and(|(_, orig)| orig.is_file())
         || game_path.join("mods/.modloader").is_dir()
         || is_converted_to_2004(game_path, game_kind)
+}
+
+/// Keep the restore bound to the selected folder even if a parent changes
+/// while the confirmation dialog is open or the worker is running.
+pub(crate) fn restore_confirmed(
+    game: &Game,
+    restore: fn(&Path, GameKind) -> Result<RestoreReport>,
+) -> Result<RestoreReport> {
+    let Some(location) = &game.shadow_location else {
+        return restore(&game.path, game.kind);
+    };
+    let dir = super::shadow_profile::open_dir(&game.path)?;
+    let root = super::shadow_profile::directory(&dir).join(".");
+    location.verify(&game.path, &root)?;
+    restore(&root, game.kind)
 }
 
 /// Put back the original launcher and data DLL and remove the mod loader.

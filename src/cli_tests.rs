@@ -144,10 +144,7 @@ fn resolve_game_kind_rich_prompts_when_only_a_game_path_is_given() {
 fn resolve_game_kind_rich_uses_a_single_detected_game() {
     let args = empty_setup_args();
     let detected = DetectionResult {
-        games: vec![Game {
-            kind: GameKind::SADX,
-            path: PathBuf::from("/games/sadx"),
-        }],
+        games: vec![Game::new(GameKind::SADX, PathBuf::from("/games/sadx"))],
         inaccessible: vec![],
         ..Default::default()
     };
@@ -186,14 +183,8 @@ fn resolve_game_kind_rich_prompts_for_multiple_detected_games() {
     let args = empty_setup_args();
     let detected = DetectionResult {
         games: vec![
-            Game {
-                kind: GameKind::SADX,
-                path: PathBuf::from("/games/sadx"),
-            },
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2"),
-            },
+            Game::new(GameKind::SADX, PathBuf::from("/games/sadx")),
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2")),
         ],
         inaccessible: vec![],
         ..Default::default()
@@ -375,18 +366,9 @@ fn resolve_game_path_rich_handles_explicit_single_and_multiple_paths() {
 
     let detected = DetectionResult {
         games: vec![
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-one"),
-            },
-            Game {
-                kind: GameKind::SADX,
-                path: PathBuf::from("/games/sadx"),
-            },
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-two"),
-            },
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-one")),
+            Game::new(GameKind::SADX, PathBuf::from("/games/sadx")),
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-two")),
         ],
         inaccessible: vec![],
         ..Default::default()
@@ -2106,14 +2088,8 @@ fn setup_summary_surfaces_confirmation_errors() {
 fn rich_game_path_surfaces_installation_prompt_errors() {
     let detected = DetectionResult {
         games: vec![
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-one"),
-            },
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-two"),
-            },
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-one")),
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-two")),
         ],
         inaccessible: vec![],
         ..Default::default()

@@ -195,10 +195,7 @@ fn game_dir(markers: &[&str]) -> tempfile::TempDir {
 
 fn flow(kind: GameKind, path: &Path, work: SetupWork) -> SetupFlow {
     SetupFlow::new(
-        Game {
-            kind,
-            path: path.to_path_buf(),
-        },
+        Game::new(kind, path.to_path_buf()),
         work,
         LanguageSelection::defaults_for(kind),
         None,
@@ -1221,10 +1218,7 @@ fn manually_matching_another_preset_updates_its_label_and_picker() {
 }
 
 fn flow_with_mods(kind: GameKind, path: &Path, mods: ModChoice) -> SetupFlow {
-    let game = Game {
-        kind,
-        path: path.to_path_buf(),
-    };
+    let game = Game::new(kind, path.to_path_buf());
     SetupFlow::new(
         game,
         work(),
@@ -1932,6 +1926,69 @@ fn controller_start_does_not_install_behind_an_open_preset_picker() {
     assert!(!view.state().flow.busy());
     press(&mut view, "Original Enhanced");
     assert_eq!(view.state().flow.matching_preset(), Some(1));
+}
+
+#[test]
+fn shadow_install_rechecks_the_directory_after_selecting_mods() -> anyhow::Result<()> {
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let game = dir.path().join("selected");
+    fs::create_dir(&game)?;
+    fs::write(game.join("proton-ready"), [])?;
+    let mut view = harness(flow(GameKind::Shadow, &game, work()));
+    press(&mut view, "Continue");
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    fs::rename(&game, dir.path().join("moved"))?;
+    fs::create_dir(&game)?;
+    fs::write(game.join("proton-ready"), [])?;
+    press(&mut view, "Install");
+    let flow = &view.state().flow;
+    assert!(
+        flow.error
+            .as_deref()
+            .is_some_and(|message| message.contains("no longer available"))
+    );
+    assert!(flow.install.is_none());
+    assert!(!flow.busy());
+    Ok(())
+}
+
+#[test]
+fn shadow_rechecks_the_folder_between_steps_and_before_launch() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let folder = tmp.path().join("selected");
+    std::fs::create_dir(&folder)?;
+    let mut setup = flow(GameKind::Shadow, &folder, work());
+    let (tx, _rx) = async_channel::bounded(1);
+    let job = setup.install_mods_job(
+        &Arc::new(AtomicBool::new(false)),
+        tx,
+        &Arc::new(ProgressSamples::default()),
+    );
+    std::fs::rename(&folder, tmp.path().join("moved"))?;
+    std::fs::create_dir(&folder)?;
+
+    assert!(
+        job()
+            .expect_err("switched game")
+            .to_string()
+            .contains("no longer available")
+    );
+    setup.current = setup.steps.len() - 2;
+    setup.enter_step();
+    assert!(setup.error.take().is_some());
+    assert!(!setup.busy());
+    assert!(setup.install.is_none());
+    setup.current += 1;
+    setup.play_in_steam();
+    assert!(setup.error.is_some());
+    assert!(setup.events.is_empty());
+    assert_eq!(setup.next_label(), Some("Try Again"));
+    setup.on_next();
+    assert_eq!(setup.next_label(), Some("Done"));
+    setup.on_next();
+    assert!(matches!(setup.events.as_slice(), [SetupEvent::Exit]));
+    Ok(())
 }
 
 #[test]

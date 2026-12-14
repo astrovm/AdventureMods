@@ -16,10 +16,9 @@ fn fake_detect(extra: &[PathBuf]) -> DetectionResult {
     let mut result = DetectionResult::default();
     for library in extra {
         if library.join("sa2").is_dir() {
-            result.games.push(Game {
-                kind: GameKind::SA2,
-                path: library.join("sa2"),
-            });
+            result
+                .games
+                .push(Game::new(GameKind::SA2, library.join("sa2")));
         }
         if library.join("blocked").is_dir() {
             result.blocked_steam_folders.push(library.join("blocked"));
@@ -294,7 +293,7 @@ fn restoring_reports_back_and_offers_verification() {
 
     harness
         .state_mut()
-        .restore_game(GameKind::SA2, game.clone());
+        .restore_game(Game::new(GameKind::SA2, game.clone()));
     run_until(&mut harness, "restored", |app| app.restoring.is_none());
     harness.get_by_label("Sonic Adventure 2 was restored.");
     harness.get_by_label("Finish in Steam");
@@ -318,8 +317,7 @@ fn a_failed_restore_is_shown_in_the_banner() {
     run_until(&mut harness, "scan", scanned);
 
     harness.state_mut().dialog = Some(Dialog::ConfirmRestore(
-        GameKind::SA2,
-        game.clone(),
+        Game::new(GameKind::SA2, game.clone()),
         restore_dialog(GameKind::SA2),
     ));
     harness.run_steps(4);
@@ -408,10 +406,9 @@ fn setup_saves_languages_and_opens_steam_through_the_app() {
     std::fs::write(game.join("proton-ready"), "").unwrap();
     let mut harness = fixture.harness();
     run_until(&mut harness, "scan", scanned);
-    harness.state_mut().open_setup(Game {
-        kind: GameKind::SA2,
-        path: game,
-    });
+    harness
+        .state_mut()
+        .open_setup(Game::new(GameKind::SA2, game));
     harness.run_steps(2);
 
     let setup = harness.state_mut().setup.as_mut().unwrap();
@@ -529,10 +526,9 @@ fn picked_mods_are_saved_for_next_time() {
     std::fs::write(game.join("proton-ready"), "").unwrap();
     let mut harness = fixture.harness();
     run_until(&mut harness, "scan", scanned);
-    harness.state_mut().open_setup(Game {
-        kind: GameKind::SA2,
-        path: game,
-    });
+    harness
+        .state_mut()
+        .open_setup(Game::new(GameKind::SA2, game));
     harness.run_steps(2);
     harness.state_mut().setup.as_mut().unwrap().on_next();
     harness.run_steps(2);
@@ -564,10 +560,9 @@ fn pointer_input_ends_keyboard_navigation() {
     assert!(!harness.state().navigating);
 
     // Inside setup, keyboard navigation focuses setup's main button.
-    harness.state_mut().open_setup(Game {
-        kind: GameKind::SA2,
-        path: fixture.library.join("sa2"),
-    });
+    harness
+        .state_mut()
+        .open_setup(Game::new(GameKind::SA2, fixture.library.join("sa2")));
     harness.key_press(egui::Key::Tab);
     harness.run_steps(2);
     harness.key_press(egui::Key::Escape);
@@ -1104,10 +1099,9 @@ fn a_busy_setup_has_no_controller_continue_hint() -> anyhow::Result<()> {
     app.set_gamepad(Gamepad::fake(receiver, true));
     let mut harness = harness(app);
     run_until(&mut harness, "scan", scanned);
-    harness.state_mut().open_setup(Game {
-        kind: GameKind::SA2,
-        path: game.clone(),
-    });
+    harness
+        .state_mut()
+        .open_setup(Game::new(GameKind::SA2, game.clone()));
     if let Some(setup) = &mut harness.state_mut().setup {
         setup.on_next();
         setup.on_next();
@@ -1196,13 +1190,65 @@ fn shadow_picker_validates_and_remembers_the_native_folder() -> anyhow::Result<(
         [fixture.library.clone(), game.clone()]
     );
     let setup = harness.state().setup.as_ref().expect("opened setup");
-    assert_eq!(
-        setup.game(),
-        &Game {
-            kind: GameKind::Shadow,
-            path: game
+    assert_eq!(setup.game(), &Game::new(GameKind::Shadow, game));
+    Ok(())
+}
+
+#[test]
+fn shadow_restore_confirms_and_restores_the_displayed_installation() -> anyhow::Result<()> {
+    use crate::setup::shadow_profile;
+    let fixture = Fixture::new(&["shadow"]);
+    let game = fixture.library.join("shadow");
+    shadow_profile::apply(&game, &[], &[])?;
+    assert!(shadow_profile::is_managed(&game));
+    let mut services = fixture.services();
+    services.restore_game = crate::setup::restore::restore_original_game;
+    let mut view = harness(AdventureModsApp::new(services, Some(fixture.settings())));
+    run_until(&mut view, "initial scan", scanned);
+    view.state_mut()
+        .handle_welcome_action(WelcomeAction::ConfirmRestore(Game::new(
+            GameKind::Shadow,
+            game.clone(),
+        )));
+    view.run_steps(4);
+    press(&mut view, "Restore");
+    run_until(&mut view, "confirmed restore", |app| {
+        app.restoring.is_none()
+    });
+    assert!(!shadow_profile::is_managed(&game));
+    assert!(view.state().status.is_none());
+    Ok(())
+}
+
+#[test]
+fn shadow_restore_rechecks_the_original_directory_after_confirmation() -> anyhow::Result<()> {
+    use std::fs;
+    for link in [true, false] {
+        let fixture = Fixture::new(&["first/game/mods/.modloader", "second/game/mods/.modloader"]);
+        let mut view = fixture.harness();
+        run_until(&mut view, "initial scan", scanned);
+        let first = fixture.library.join("first");
+        let second = fixture.library.join("second");
+        let original = fixture.library.join("moved");
+        view.state_mut()
+            .handle_welcome_action(WelcomeAction::ConfirmRestore(Game::new(
+                GameKind::Shadow,
+                first.join("game"),
+            )));
+        view.run_steps(4);
+        view.get_by_label("Restore the previous Shadow mod selection?");
+        fs::rename(&first, &original)?;
+        if link {
+            std::os::unix::fs::symlink(&second, &first)?;
+        } else {
+            fs::rename(&second, &first)?;
         }
-    );
+        press(&mut view, "Restore");
+        run_until(&mut view, "restore finished", |app| app.restoring.is_none());
+        assert!(original.join("game/mods/.modloader").is_dir());
+        assert!(first.join("game/mods/.modloader").is_dir());
+        assert!(view.state().status.is_some());
+    }
     Ok(())
 }
 
@@ -1213,10 +1259,10 @@ fn shadow_restore_dialog_explains_what_is_kept() {
     run_until(&mut harness, "scan", scanned);
     harness
         .state_mut()
-        .handle_welcome_action(WelcomeAction::ConfirmRestore(
+        .handle_welcome_action(WelcomeAction::ConfirmRestore(Game::new(
             GameKind::Shadow,
             fixture.library.clone(),
-        ));
+        )));
     harness.run_steps(5);
     harness.get_by_label("Restore the previous Shadow mod selection?");
     harness.get_by_label_contains("SA Mod Manager stay installed");

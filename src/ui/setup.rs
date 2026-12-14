@@ -416,6 +416,9 @@ impl SetupFlow {
             return;
         }
 
+        if let Err(err) = self.game.verify_location() {
+            return self.show_error(&err.to_string());
+        }
         if self.install.is_none() {
             self.install = Some(InstallView::new(&self.steps));
             self.start_prefetch();
@@ -589,6 +592,7 @@ impl SetupFlow {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }
+            game.verify_location()?;
             let total = selected.len();
             (work.install_mods)(
                 &game.path,
@@ -714,6 +718,11 @@ impl SetupFlow {
         if self.busy() || self.has_dialog() {
             return;
         }
+        if !self.is_last_step()
+            && let Err(err) = self.game.verify_location()
+        {
+            return self.show_error(&err.to_string());
+        }
         // Only Confirm Access can accept the exact grant the user saw.
         let displayed = self.displayed_client.take();
         self.steam_status = None;
@@ -825,6 +834,9 @@ impl SetupFlow {
     }
 
     fn play_in_steam(&mut self) {
+        if let Err(err) = self.game.verify_location() {
+            return self.show_error(&err.to_string());
+        }
         let game_id = match self.game.kind.app_id() {
             Some(id) => u64::from(id),
             None => match crate::steam::shadow::launch_id(&self.game.path) {

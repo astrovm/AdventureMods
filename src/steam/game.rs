@@ -1,9 +1,32 @@
 use std::path::PathBuf;
 
+use super::shadow;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
     pub kind: GameKind,
     pub path: PathBuf,
+    pub(crate) shadow_location: Option<shadow::Location>,
+}
+
+impl Game {
+    /// Capture the location in the scanning worker or at folder selection.
+    /// A queued result and a confirmation dialog must keep the same target.
+    pub fn new(kind: GameKind, path: PathBuf) -> Self {
+        let shadow_location = (kind == GameKind::Shadow).then(|| shadow::Location::capture(&path));
+        Self {
+            kind,
+            path,
+            shadow_location,
+        }
+    }
+
+    pub(crate) fn verify_location(&self) -> anyhow::Result<()> {
+        if let Some(location) = &self.shadow_location {
+            location.verify(&self.path, &self.path)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -18,12 +18,7 @@ use crate::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GameInstallOption {
-    Detected {
-        path: PathBuf,
-        // Resolve aliases while the label is current. A mount or symlink
-        // can change before the user clicks a choice from this scan.
-        shadow_host: Option<PathBuf>,
-    },
+    Detected(Game),
     Inaccessible(PathBuf),
     /// In the Steam folder a snap can't open, which the banner above the
     /// games asks access for.
@@ -31,38 +26,27 @@ pub(crate) enum GameInstallOption {
 }
 
 impl GameInstallOption {
-    fn detected(kind: GameKind, path: PathBuf) -> Self {
-        Self::Detected {
-            shadow_host: (kind == GameKind::Shadow).then(|| shadow::host_path(&path)),
-            path,
-        }
-    }
-
     fn same_installation(&self, other: &Self) -> bool {
-        match (self, other) {
-            // A rescan can retain a portal grant instead of the host path.
-            (
-                Self::Detected {
-                    shadow_host: Some(a),
-                    ..
-                },
-                Self::Detected {
-                    shadow_host: Some(b),
-                    ..
-                },
-            ) => a == b,
-            _ => self == other,
+        // A portal grant can replace a direct host path on the next scan.
+        // Their filesystem identifiers can differ across the two mounts.
+        if let (Self::Detected(a), Self::Detected(b)) = (self, other)
+            && a.path != b.path
+            && let (Some(left), Some(right)) = (&a.shadow_location, &b.shadow_location)
+        {
+            return left.host == right.host;
         }
+        self == other
     }
 
     pub(crate) fn path(&self) -> &Path {
         match self {
-            Self::Detected { path, .. } | Self::Inaccessible(path) | Self::Blocked(path) => path,
+            Self::Detected(game) => &game.path,
+            Self::Inaccessible(path) | Self::Blocked(path) => path,
         }
     }
 
     fn is_accessible(&self) -> bool {
-        matches!(self, Self::Detected { .. })
+        matches!(self, Self::Detected(_))
     }
 
     fn selector_label(&self) -> String {
@@ -169,7 +153,7 @@ impl GameCard {
             None if self.kind == GameKind::Shadow => Some(shadow::folder_hint()),
             None if self.steam_blocked => None,
             None => Some(tr!("Install it in Steam, then scan again.")),
-            Some(GameInstallOption::Detected { .. }) if self.steam_repair => Some(tr!(
+            Some(GameInstallOption::Detected(_)) if self.steam_repair => Some(tr!(
                 "Let Steam verify the game files to finish restoring it."
             )),
             Some(_) => None,
@@ -181,13 +165,13 @@ impl GameCard {
         match self.selected_option()? {
             GameInstallOption::Inaccessible(_) => Some((tr!("Grant Access"), None)),
             GameInstallOption::Blocked(_) => None,
-            GameInstallOption::Detected { .. } if self.steam_repair => {
+            GameInstallOption::Detected(_) if self.steam_repair => {
                 Some((tr!("Verify in Steam"), Some(tr!("Set Up"))))
             }
-            GameInstallOption::Detected { .. } if self.modded => {
+            GameInstallOption::Detected(_) if self.modded => {
                 Some((tr!("Change Mods"), Some(tr!("Restore"))))
             }
-            GameInstallOption::Detected { .. } => Some((tr!("Set Up"), None)),
+            GameInstallOption::Detected(_) => Some((tr!("Set Up"), None)),
         }
     }
 
@@ -195,29 +179,22 @@ impl GameCard {
         Some(match self.selected_option()?.clone() {
             GameInstallOption::Inaccessible(path) => WelcomeAction::GrantAccess(path),
             GameInstallOption::Blocked(_) => return None,
-            GameInstallOption::Detected { .. } if self.steam_repair => {
+            GameInstallOption::Detected(_) if self.steam_repair => {
                 WelcomeAction::VerifyInSteam(self.kind)
             }
-            GameInstallOption::Detected { path, .. } => WelcomeAction::SetUp(Game {
-                kind: self.kind,
-                path,
-            }),
+            GameInstallOption::Detected(game) => WelcomeAction::SetUp(game),
         })
     }
 
     fn secondary_action(&self) -> Option<WelcomeAction> {
-        let GameInstallOption::Detected { path, .. } = self.selected_option()?.clone() else {
+        let GameInstallOption::Detected(game) = self.selected_option()?.clone() else {
             return None;
         };
         // Waiting for a Steam repair, the second button sets the game up again.
         if self.steam_repair {
-            Some(WelcomeAction::SetUp(Game {
-                kind: self.kind,
-                path,
-            }))
+            Some(WelcomeAction::SetUp(game))
         } else {
-            self.modded
-                .then_some(WelcomeAction::ConfirmRestore(self.kind, path))
+            self.modded.then_some(WelcomeAction::ConfirmRestore(game))
         }
     }
 }
@@ -230,7 +207,7 @@ pub enum WelcomeAction {
     GetShadow,
     GrantAccess(PathBuf),
     VerifyInSteam(GameKind),
-    ConfirmRestore(GameKind, PathBuf),
+    ConfirmRestore(Game),
 }
 
 struct InstallPicker {
@@ -259,19 +236,21 @@ pub struct WelcomeScreen {
 impl WelcomeScreen {
     // Back can show the card before the next scan completes. Point it at
     // the chosen installation immediately, including when it is a new grant.
-    pub(super) fn choose_shadow_folder(&mut self, folder: PathBuf) {
+    pub(super) fn choose_shadow_folder(&mut self, folder: PathBuf) -> Game {
+        let game = Game::new(GameKind::Shadow, folder);
         if let Some(card) = self
             .cards
             .iter_mut()
             .find(|card| card.kind == GameKind::Shadow)
         {
-            let chosen = GameInstallOption::detected(GameKind::Shadow, folder);
+            let chosen = GameInstallOption::Detected(game.clone());
             card.options
                 .retain(|candidate| !candidate.same_installation(&chosen));
             card.options.push(chosen);
             card.state = CardState::Detected;
             card.select(card.options.len() - 1);
         }
+        game
     }
 
     pub fn set_result(&mut self, result: DetectionResult) {
@@ -543,14 +522,8 @@ impl WelcomeScreen {
         }
         // Resolve the selected path again only on a game action. A drive
         // may have been redirected even if the scan has not finished yet.
-        if matches!(
-            action,
-            Some(WelcomeAction::SetUp(_) | WelcomeAction::ConfirmRestore(..))
-        ) && let Some(GameInstallOption::Detected {
-            path,
-            shadow_host: Some(host),
-        }) = card.selected_option()
-            && shadow::host_path(path) != *host
+        if let Some(WelcomeAction::SetUp(game) | WelcomeAction::ConfirmRestore(game)) = &action
+            && game.verify_location().is_err()
         {
             let card = &mut self.cards[index];
             card.chosen = Some(card.options.remove(card.selected));
@@ -740,7 +713,7 @@ fn build_game_cards(result: &DetectionResult) -> Vec<GameCard> {
                 .games
                 .iter()
                 .filter(|game| game.kind == kind)
-                .map(|game| GameInstallOption::detected(kind, game.path.clone()))
+                .map(|game| GameInstallOption::Detected(game.clone()))
                 .collect();
             let detected = !options.is_empty();
             options.extend(
@@ -929,10 +902,7 @@ mod tests {
     }
 
     fn game(kind: GameKind, path: &str) -> Game {
-        Game {
-            kind,
-            path: path.into(),
-        }
+        Game::new(kind, path.into())
     }
 
     fn inaccessible(kind: GameKind, path: &str) -> InaccessibleGame {
@@ -1106,7 +1076,10 @@ mod tests {
         let mut card = GameCard::new(
             GameKind::SADX,
             CardState::Detected,
-            vec![GameInstallOption::detected(GameKind::SADX, path.clone())],
+            vec![GameInstallOption::Detected(Game::new(
+                GameKind::SADX,
+                path.clone(),
+            ))],
         );
         assert!(card.steam_repair);
         assert_eq!(
@@ -1120,10 +1093,10 @@ mod tests {
         );
         assert_eq!(
             card.secondary_action(),
-            Some(WelcomeAction::SetUp(Game {
-                kind: GameKind::SADX,
-                path: path.clone()
-            }))
+            Some(WelcomeAction::SetUp(Game::new(
+                GameKind::SADX,
+                path.clone()
+            )))
         );
 
         // Pretend setup ran: the card offers to change mods or restore.
@@ -1133,7 +1106,10 @@ mod tests {
         assert_eq!(card.actions(), Some(("Change Mods", Some("Restore"))));
         assert_eq!(
             card.secondary_action(),
-            Some(WelcomeAction::ConfirmRestore(GameKind::SADX, path))
+            Some(WelcomeAction::ConfirmRestore(Game::new(
+                GameKind::SADX,
+                path
+            )))
         );
 
         card.modded = false;
@@ -1311,6 +1287,38 @@ mod tests {
         assert!(!screen.has_result());
         screen.set_result(DetectionResult::default());
         assert!(screen.card(GameKind::Shadow).selected_option().is_none());
+    }
+
+    #[test]
+    fn shadow_picker_preserves_identity_between_detection_and_display() -> std::io::Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let native = tmp.path().join("native");
+        let data = tmp.path().join(shadow::FLATPAK_DATA);
+        fs::create_dir(&native)?;
+        fs::write(native.join("ShadowRecomp"), b"\x7fELF")?;
+        fs::create_dir_all(data.join("game"))?;
+        let games = shadow::detect(None, &[native.clone(), data.clone()]);
+        assert_eq!(games.len(), 2);
+        // The scan has finished, but the UI has not received the result yet.
+        fs::rename(&data, tmp.path().join("moved"))?;
+        std::os::unix::fs::symlink(&native, &data)?;
+        let mut view = harness(Some(DetectionResult {
+            games,
+            ..Default::default()
+        }));
+        view.get_by_label("Installation").click();
+        view.run_steps(4);
+        view.get_by_label(&display_path(&data)).click();
+        view.run_steps(4);
+        if let Some(button) = view.query_by_label("Set Up") {
+            button.click();
+        }
+        view.run_steps(4);
+        assert!(view.state().actions.is_empty());
+        assert!(view.query_by_label("Set Up").is_none());
+        view.get_by_label("Choose Folder");
+        Ok(())
     }
 
     #[test]

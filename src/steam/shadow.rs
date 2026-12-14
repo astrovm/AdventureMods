@@ -20,6 +20,35 @@ pub(crate) fn host_path(path: &Path) -> PathBuf {
     library::portal_host_path(path).unwrap_or_else(|| library::try_canonicalize(path))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub host: PathBuf,
+    directory: Option<(u64, u64)>,
+}
+
+fn directory_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    path.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
+}
+
+impl Location {
+    pub(super) fn capture(path: &Path) -> Self {
+        Self {
+            host: host_path(path),
+            directory: directory_id(path),
+        }
+    }
+
+    pub(crate) fn verify(&self, path: &Path, root: &Path) -> Result<()> {
+        ensure!(
+            self.host == host_path(path) && self.directory == directory_id(root),
+            "{}",
+            tr!("That installation is no longer available.")
+        );
+        Ok(())
+    }
+}
+
 pub fn is_install(path: &Path) -> bool {
     if path.join("game").is_dir() && host_path(path).ends_with(FLATPAK_DATA) {
         return true;
@@ -105,10 +134,7 @@ pub(crate) fn detect(home: Option<&Path>, granted: &[PathBuf]) -> Vec<Game> {
         .chain(defaults)
         .chain(candidates)
         .filter(|path| is_install(path) && seen.insert(host_path(path)))
-        .map(|path| Game {
-            kind: GameKind::Shadow,
-            path: library::try_canonicalize(&path),
-        })
+        .map(|path| Game::new(GameKind::Shadow, library::try_canonicalize(&path)))
         .collect()
 }
 

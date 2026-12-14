@@ -15,13 +15,7 @@ fn native_detection_needs_an_elf_and_deduplicates_aliases() -> Result<()> {
     let link = tmp.path().join("external");
     std::os::unix::fs::symlink(&game, &link)?;
     let results = detect(Some(tmp.path()), &[link.clone(), game.clone()]);
-    assert_eq!(
-        results,
-        vec![Game {
-            kind: GameKind::Shadow,
-            path: game.clone()
-        }]
-    );
+    assert_eq!(results, vec![Game::new(GameKind::Shadow, game.clone())]);
     assert_eq!(detect(None, std::slice::from_ref(&game))[0].path, game);
     assert!(detect(None, &[]).is_empty());
     Ok(())

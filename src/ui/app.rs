@@ -119,7 +119,7 @@ impl WindowState {
 }
 
 enum Dialog {
-    ConfirmRestore(GameKind, PathBuf, MessageDialog),
+    ConfirmRestore(Game, MessageDialog),
     SteamVerify(GameKind, MessageDialog),
     About(MessageDialog),
 }
@@ -351,12 +351,9 @@ impl AdventureModsApp {
                 return;
             }
             let folder = crate::steam::library::try_canonicalize(&folder);
-            self.welcome.choose_shadow_folder(folder.clone());
-            self.library_access_granted(folder.clone());
-            self.open_setup(Game {
-                kind: GameKind::Shadow,
-                path: folder,
-            });
+            let game = self.welcome.choose_shadow_folder(folder.clone());
+            self.library_access_granted(folder);
+            self.open_setup(game);
             return;
         };
         let Some(resolved) = resolve_granted_steam_library(&folder, expected) else {
@@ -383,11 +380,12 @@ impl AdventureModsApp {
         self.library_access_granted(resolved);
     }
 
-    fn restore_game(&mut self, kind: GameKind, path: PathBuf) {
+    fn restore_game(&mut self, game: Game) {
+        let kind = game.kind;
         let restore = self.services.restore_game;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(|| restore(&path, kind));
+            let outcome = std::panic::catch_unwind(|| restore::restore_confirmed(&game, restore));
             let _ = tx.send(crate::blocking::flatten_spawn_result(outcome));
         });
         self.restoring = Some((kind, rx));
@@ -453,8 +451,9 @@ impl AdventureModsApp {
                 "https://github.com/FoxWorkshop/ShadowRecomp/releases/latest",
             ),
             WelcomeAction::VerifyInSteam(kind) => self.verify_in_steam(kind),
-            WelcomeAction::ConfirmRestore(kind, path) => {
-                self.dialog = Some(Dialog::ConfirmRestore(kind, path, restore_dialog(kind)));
+            WelcomeAction::ConfirmRestore(game) => {
+                let dialog = restore_dialog(game.kind);
+                self.dialog = Some(Dialog::ConfirmRestore(game, dialog));
             }
         }
     }
@@ -877,7 +876,7 @@ impl AdventureModsApp {
             return;
         };
         let answer = match &mut dialog {
-            Dialog::ConfirmRestore(_, _, message)
+            Dialog::ConfirmRestore(_, message)
             | Dialog::SteamVerify(_, message)
             | Dialog::About(message) => message.show(ctx),
         };
@@ -888,8 +887,8 @@ impl AdventureModsApp {
         };
         self.welcome.focus_first();
         match (dialog, answer) {
-            (Dialog::ConfirmRestore(kind, path, _), Answer::Button(1)) => {
-                self.restore_game(kind, path);
+            (Dialog::ConfirmRestore(game, _), Answer::Button(1)) => {
+                self.restore_game(game);
             }
             (Dialog::SteamVerify(kind, _), Answer::Button(1)) => self.verify_in_steam(kind),
             (Dialog::About(_), Answer::Button(0)) => (self.services.open_uri)(ISSUES_URL),

@@ -2005,7 +2005,7 @@ fn shadow_is_checked_outside_the_steam_store_scan() -> anyhow::Result<()> {
             ("HOME", Some(home.path())),
             ("XDG_CONFIG_HOME", Some(home.path())),
         ],
-        || crate::setup::common::steam_config_status(&Game { kind, path: game }),
+        || crate::setup::common::steam_config_status(&Game::new(kind, game)),
     );
     assert!(status.ready, "{}", status.message);
     assert!(!status.version_unknown);

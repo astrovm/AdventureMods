@@ -1005,10 +1005,7 @@ fn mod_entry_explicit_dir_name() {
 #[test]
 fn step_completion_detects_conversion_and_manager_markers() {
     let dir = tempfile::tempdir().unwrap();
-    let game = Game {
-        kind: GameKind::SADX,
-        path: dir.path().to_path_buf(),
-    };
+    let game = Game::new(GameKind::SADX, dir.path().to_path_buf());
 
     assert!(!is_step_complete(
         StepId::Dotnet,
@@ -1064,10 +1061,7 @@ fn step_completion_detects_conversion_and_manager_markers() {
     assert!(!is_step_complete(StepId::InstallModManager, &game));
 
     let sa2_dir = tempfile::tempdir().unwrap();
-    let sa2 = Game {
-        kind: GameKind::SA2,
-        path: sa2_dir.path().to_path_buf(),
-    };
+    let sa2 = Game::new(GameKind::SA2, sa2_dir.path().to_path_buf());
     std::fs::write(sa2_dir.path().join("Launcher.exe.bak"), b"backup").unwrap();
     std::fs::create_dir_all(sa2_dir.path().join("mods/.modloader")).unwrap();
     std::fs::write(
@@ -1128,10 +1122,7 @@ fn dotnet_step_runs_even_when_the_runtimes_are_installed() {
     )
     .unwrap();
 
-    let game = Game {
-        kind: GameKind::SADX,
-        path: game_path,
-    };
+    let game = Game::new(GameKind::SADX, game_path);
     // Even with both runtimes present the step runs, to install newer patches.
     assert!(!is_step_complete(StepId::Dotnet, &game));
 }
@@ -1796,10 +1787,7 @@ fn steam_config_status_reports_missing_prefix() {
     let tmp = tempfile::tempdir().unwrap();
     let game_path = tmp.path().join("steamapps/common/Sonic Adventure 2");
     std::fs::create_dir_all(&game_path).unwrap();
-    let game = Game {
-        kind: GameKind::SA2,
-        path: game_path,
-    };
+    let game = Game::new(GameKind::SA2, game_path);
 
     let status = steam_config_status(&game);
     assert!(!status.ready);
@@ -2683,10 +2671,7 @@ fn steam_config_lets_setup_continue_once_the_prefix_is_ready() {
             "213610" { "name" "proton_10" } } } } } }"#,
     )
     .unwrap();
-    let game = Game {
-        kind: GameKind::SA2,
-        path: game_path,
-    };
+    let game = Game::new(GameKind::SA2, game_path);
 
     let status = steam_config_status(&game);
     assert!(status.ready, "{}", status.message);
@@ -2744,10 +2729,7 @@ fn shadow_uses_no_launcher_swaps_or_loader_dlls() -> anyhow::Result<()> {
     for exe in ["Launcher.exe", "Sonic Adventure DX.exe", "ShadowRecomp"] {
         assert_eq!(std::fs::read_to_string(game.join(exe))?, "existing");
     }
-    let invalid = Game {
-        kind,
-        path: game.to_path_buf(),
-    };
+    let invalid = Game::new(kind, game.to_path_buf());
     assert!(!is_step_complete(StepId::SteamConfig, &invalid));
     assert!(!can_continue_from_steam_config(&invalid));
     assert_eq!(steam_config_message(&invalid), shadow::folder_hint());

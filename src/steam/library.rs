@@ -445,7 +445,7 @@ fn detect_games_from_parsed_vdfs(
 
             for path in paths {
                 if seen_canonical.insert(try_canonicalize(&path)) {
-                    result.games.push(Game { kind, path });
+                    result.games.push(Game::new(kind, path));
                 }
             }
 
@@ -456,7 +456,7 @@ fn detect_games_from_parsed_vdfs(
             if let Some(path) = find_game_in_library_path(lib_path, kind)
                 && seen_canonical.insert(try_canonicalize(&path))
             {
-                result.games.push(Game { kind, path });
+                result.games.push(Game::new(kind, path));
             }
         }
 
