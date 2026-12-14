@@ -261,7 +261,7 @@ impl AdventureModsApp {
         if let Some(message) = self
             .setup
             .as_ref()
-            .and_then(|setup| setup.launch_error.get())
+            .and_then(|setup| setup.step_notice.get())
         {
             return Some((message, true));
         }
@@ -337,10 +337,14 @@ impl AdventureModsApp {
                     setup.grant_proton_library(root, library.clone());
                     self.library_access_granted(library);
                 } else {
-                    self.show_status(
-                        tr!("Choose the Steam folder that contains config and userdata, or its library with Proton 10.0."),
-                        true,
+                    let hint = tr!(
+                        "Choose the Steam folder that contains config and userdata, or its library with Proton 10.0."
                     );
+                    if let Some(setup) = &self.setup {
+                        let _ = setup.step_notice.set(hint.to_owned());
+                    } else {
+                        self.show_status(hint, true);
+                    }
                 }
                 return;
             }
@@ -437,6 +441,7 @@ impl AdventureModsApp {
     }
 
     fn open_setup(&mut self, game: Game) {
+        self.status = None;
         let languages = config::load_language_selection(self.settings.as_ref(), game.kind);
         let mods = config::load_mod_choice(self.settings.as_ref(), game.kind);
         self.setup = Some(SetupFlow::new(game, self.services.setup, languages, mods));

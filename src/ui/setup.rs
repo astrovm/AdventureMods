@@ -285,7 +285,8 @@ pub struct SetupFlow {
     install: Option<InstallView>,
     task: Option<RunningTask>,
     prefetch: Option<Prefetch>,
-    pub(super) launch_error: Arc<OnceLock<String>>,
+    /// Non-blocking folder and launcher errors belong to the current step.
+    pub(super) step_notice: Arc<OnceLock<String>>,
     error: Option<String>,
     cancelling: bool,
     picker: Option<(Picker, ChoiceDialog)>,
@@ -343,7 +344,7 @@ impl SetupFlow {
             install: None,
             task: None,
             prefetch: None,
-            launch_error: Arc::default(),
+            step_notice: Arc::default(),
             error: None,
             cancelling: false,
             picker: None,
@@ -399,6 +400,7 @@ impl SetupFlow {
 
     /// Show the current step and start its work, if it has any.
     fn enter_step(&mut self) {
+        self.step_notice = Arc::default();
         self.error = None;
         self.cancelling = false;
         self.focus_primary = true;
@@ -700,6 +702,7 @@ impl SetupFlow {
     }
 
     pub(super) fn recheck_steam(&mut self, folder: PathBuf) {
+        self.step_notice = Arc::default();
         self.steam_folders = vec![folder];
         self.client = None;
         self.steam_status = None;
@@ -840,7 +843,7 @@ impl SetupFlow {
 
     fn play_in_steam(&mut self) {
         // Each attempt owns its feedback, even when validation stops the launch.
-        self.launch_error = Arc::default();
+        self.step_notice = Arc::default();
         if let Err(err) = self.game.verify_location() {
             return self.show_error(&err.to_string());
         }
@@ -853,7 +856,7 @@ impl SetupFlow {
         };
         let event = match &self.client {
             Some(client) => {
-                SetupEvent::OpenManager(client.root.clone(), game_id, self.launch_error.clone())
+                SetupEvent::OpenManager(client.root.clone(), game_id, self.step_notice.clone())
             }
             None => SetupEvent::OpenUri(format!("steam://rungameid/{game_id}")),
         };

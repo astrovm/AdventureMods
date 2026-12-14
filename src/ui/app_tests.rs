@@ -1333,7 +1333,14 @@ fn shadow_keeps_the_folder_just_chosen_after_going_back_and_rescanning() -> anyh
         );
         press(&mut view, "Back");
         run_until(&mut view, "scan after Back", scanned);
+        *fixture.folder.borrow_mut() = Some(native.join("missing"));
+        press(&mut view, "Choose Folder");
+        assert!(view.state().visible_status().is_some());
         press(&mut view, "Set Up");
+        assert!(
+            view.state().visible_status().is_none(),
+            "old game folder warning in setup"
+        );
         assert_eq!(
             &view.state().setup.as_ref().expect("reopened").game().path,
             folder
@@ -1436,9 +1443,8 @@ fn shadow_setup_can_request_steam_access_from_a_confined_app() -> anyhow::Result
     press(&mut view, "Choose Steam Folder");
     assert!(
         view.state()
-            .status
-            .as_ref()
-            .is_some_and(|(msg, err)| *err && msg.contains("Steam"))
+            .visible_status()
+            .is_some_and(|(msg, err)| err && msg.contains("Steam"))
     );
     *fixture.folder.borrow_mut() = Some(steam.clone());
     press(&mut view, "Choose Steam Folder");
@@ -1448,6 +1454,7 @@ fn shadow_setup_can_request_steam_access_from_a_confined_app() -> anyhow::Result
         steam.to_str()
     );
     assert!(view.state().setup.is_some());
+    assert!(view.state().visible_status().is_none());
     Ok(())
 }
 
@@ -1549,8 +1556,20 @@ fn shadow_finish(fixture: &Fixture) -> anyhow::Result<Harness<'static, Adventure
     let setup = view.state_mut().setup.as_mut().expect("setup");
     assert_eq!(setup.steam_root(), Some(steam.as_path()));
     assert_eq!(setup.pad_next_label(), Some("Continue"));
-    view.run_steps(3);
+    run_until(&mut view, "Steam scan", scanned);
+    // A rejected second choice must not follow a valid client to the next step.
+    view.state_mut()
+        .folder_chosen(&FolderRequest::ShadowSteam, Some(game));
+    assert!(
+        view.state()
+            .visible_status()
+            .is_some_and(|(text, error)| error && text.contains("Steam folder"))
+    );
     press(&mut view, "Continue");
+    assert!(
+        view.state().visible_status().is_none(),
+        "old folder warning on the mod list"
+    );
     press(&mut view, "Install");
     run_until(&mut view, "launch", |app| {
         app.setup
@@ -1602,7 +1621,7 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
         .setup
         .as_ref()
         .expect("setup")
-        .launch_error
+        .step_notice
         .clone();
     press(&mut view, "Open Manager");
     previous.set("superseded".into()).expect("late failure");
@@ -1612,7 +1631,7 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
         .setup
         .as_ref()
         .expect("setup")
-        .launch_error
+        .step_notice
         .clone();
     press(&mut view, "Done");
     pending.set("closed setup".into()).expect("late failure");
