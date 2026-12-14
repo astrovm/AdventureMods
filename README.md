@@ -5,9 +5,9 @@
 Adventure Mods finds your games, downloads community mods and sets up SA Mod Manager. You can use each game on its own.
 
 <p align="center">
-  <img src="data/screenshots/welcome.png" alt="Game list" width="400">
+  <img src="data/screenshots/welcome.png" alt="Shadow Recompiled selected alongside Sonic Adventure DX and Sonic Adventure 2" width="400">
   &nbsp;&nbsp;
-  <img src="data/screenshots/mod-selection.png" alt="Mod Selection" width="400">
+  <img src="data/screenshots/mod-selection.png" alt="Choose Mods showing the Shadow Reloaded preset, mod preview and download size" width="400">
 </p>
 
 ## Before you start
@@ -102,7 +102,7 @@ To repair missing mod files or an incomplete .NET installation, reconnect to the
 ## CLI (optional)
 
 <p align="center">
-  <img src="data/screenshots/cli.png" alt="CLI" width="600">
+  <img src="data/screenshots/cli.png" alt="The terminal setup wizard lists all three games and highlights Shadow Recompiled" width="600">
 </p>
 
 The graphical app is recommended for most people. From a terminal, start with the interactive setup wizard:
