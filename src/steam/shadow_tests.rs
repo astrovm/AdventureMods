@@ -56,6 +56,8 @@ fn finds_unpacked_games_and_steam_shortcuts_without_searching_unrelated_folders(
         format!("{}/ShadowRecomp", custom.display()),
         format!("{}/Other", fake.display()),
         format!("{}/SAModManager.exe", fake.display()),
+        format!("{}/custom/bin/SAModManager.exe", fake.display()),
+        format!("{}/.adventure-mods/manager/Other.exe", fake.display()),
         "relative/ShadowRecomp".to_owned(),
         "/stale/ShadowRecomp".to_owned(),
     ]

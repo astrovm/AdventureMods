@@ -1869,6 +1869,19 @@ fn shadow_setup_has_no_sonic_steps_and_opens_the_manager_by_shortcut() -> anyhow
         step_id(state) == StepId::Complete
     });
     harness.get_by_label(crate::steam::shadow::finish_message());
+    let cover = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clip| match &clip.shape {
+            egui::Shape::Rect(rect) if rect.brush.is_some() && rect.rect.width() > 370.0 => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .expect("full-size cover on the finish screen");
+    assert!((cover.width() - 380.0).abs() <= 1.0, "{cover:?}");
+    assert!((cover.height() - 178.0).abs() <= 1.0, "{cover:?}");
     assert_eq!(
         harness.state().flow.pad_action_label(),
         Some("Open Manager")
@@ -1903,12 +1916,20 @@ fn a_shadow_manager_path_that_steam_cannot_quote_never_opens_another_game() {
     assert!(setup.events.is_empty());
 }
 
+fn shows_status_icon(view: &Harness<'_, State>, icon: &str) -> bool {
+    view.output()
+        .shapes
+        .iter()
+        .any(|clip| matches!(&clip.shape, egui::Shape::Text(text) if text.galley.text() == icon))
+}
+
 #[test]
 fn shadow_ready_screen_names_the_manager_and_continues_to_mods() {
     let dir = game_dir(&["proton-ready"]);
     let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
     view.get_by_label("SA Mod Manager");
     view.get_by_label("Proton ready: true");
+    assert!(shows_status_icon(&view, "✔"));
     assert!(view.query_by_label("Check Again").is_none());
     press(&mut view, "Continue");
     assert_eq!(step_id(view.state()), StepId::SelectMods);
@@ -1995,7 +2016,7 @@ fn shadow_retry_cannot_write_to_a_replacement_game() -> anyhow::Result<()> {
         shadow_profile::apply(path, &[], &[])
     };
     let mut setup = flow(GameKind::Shadow, &selected, service);
-    let (tx, _rx) = async_channel::bounded(1);
+    let (tx, _rx) = async_channel::unbounded();
     let root = GameRoot::open(&setup.game)?;
     let job = setup.install_mods_job(
         root,
@@ -2024,7 +2045,9 @@ fn shadow_rechecks_the_folder_between_steps_and_before_launch() -> anyhow::Resul
     let folder = tmp.path().join("selected");
     std::fs::create_dir(&folder)?;
     let mut setup = flow(GameKind::Shadow, &folder, work());
-    let (tx, _rx) = async_channel::bounded(1);
+    // The job runs synchronously, without a UI thread to drain progress
+    // if a regression lets a download start.
+    let (tx, progress) = async_channel::unbounded();
     let root = GameRoot::open(&setup.game)?;
     let job = setup.install_mods_job(
         root,
@@ -2035,12 +2058,14 @@ fn shadow_rechecks_the_folder_between_steps_and_before_launch() -> anyhow::Resul
     std::fs::rename(&folder, tmp.path().join("moved"))?;
     std::fs::create_dir(&folder)?;
 
+    assert!(setup.game.verify_location().is_err());
     assert!(
         job()
             .expect_err("switched game")
             .to_string()
             .contains("no longer available")
     );
+    assert!(progress.is_empty());
     setup.current = setup.steps.len() - 2;
     setup.enter_step();
     assert!(setup.error.take().is_some());
@@ -2124,8 +2149,10 @@ fn shadow_sandbox_prompts_for_the_exact_steam_grant_before_setup() -> anyhow::Re
     setup.on_next();
     assert_eq!(setup.step().map(|s| s.id), Some(StepId::SteamConfig));
     let mut view = harness(setup);
+    let shows_warning = shows_status_icon(&view, "⚠");
     press(&mut view, "Confirm Access");
     set_var("PATH", previous);
+    assert!(shows_warning);
     assert_eq!(label, Some("Confirm Access"));
     assert!(message.contains("Flatseal"));
     assert!(message.contains(&game.path().display().to_string()));

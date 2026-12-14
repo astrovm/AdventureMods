@@ -1063,12 +1063,14 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let from = tmp.path().join("download");
         std::fs::write(&from, "not a folder")?;
-        let result = move_if_new(&from, &from.join("hostfxr.dll"));
+        let target = from.join("hostfxr.dll");
+        let failure = target.symlink_metadata().expect_err("not a directory");
+        let error = move_if_new(&from, &target).expect_err("non-directory");
+        // A failed rename can return the same OS error. Report the original
+        // metadata error instead of attempting to publish the download.
+        assert_eq!(error.to_string(), failure.to_string());
         assert_eq!(
-            result
-                .expect_err("non-directory")
-                .downcast::<std::io::Error>()?
-                .kind(),
+            error.downcast::<std::io::Error>()?.kind(),
             std::io::ErrorKind::NotADirectory
         );
         assert_eq!(std::fs::read(&from)?, b"not a folder");

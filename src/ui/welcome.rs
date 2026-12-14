@@ -1397,6 +1397,7 @@ mod tests {
         view.run_steps(4);
         for _ in 0..2 {
             assert!(view.query_by_label("Set Up").is_none());
+            view.get_by_label("That installation is no longer available.");
             view.get_by_label("Choose Folder");
             view.get_by_label("Installation");
             view.state_mut().screen.set_result(only.clone());
@@ -1434,6 +1435,9 @@ mod tests {
             games: vec![game(GameKind::Shadow, native)],
             ..Default::default()
         }));
+        view.get_by_label("Set Up");
+        view.get_by_label("Choose Folder");
+        assert!(view.query_by_label("Installation").is_none());
         view.state_mut()
             .screen
             .set_result(DetectionResult::default());
