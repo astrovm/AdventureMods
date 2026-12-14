@@ -6,7 +6,7 @@ use crate::steam::shadow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Instant;
 
 use egui::{RichText, Ui, Vec2};
@@ -103,7 +103,7 @@ pub enum SetupEvent {
     /// Leave setup for the game list.
     Exit,
     OpenUri(String),
-    OpenManager(PathBuf, u64),
+    OpenManager(PathBuf, u64, Arc<OnceLock<String>>),
     ChooseSteamFolder,
     SaveLanguages(GameKind, LanguageSelection),
     SaveMods(GameKind, ModChoice),
@@ -285,6 +285,7 @@ pub struct SetupFlow {
     install: Option<InstallView>,
     task: Option<RunningTask>,
     prefetch: Option<Prefetch>,
+    pub(super) launch_error: Arc<OnceLock<String>>,
     error: Option<String>,
     cancelling: bool,
     picker: Option<(Picker, ChoiceDialog)>,
@@ -342,6 +343,7 @@ impl SetupFlow {
             install: None,
             task: None,
             prefetch: None,
+            launch_error: Arc::default(),
             error: None,
             cancelling: false,
             picker: None,
@@ -837,6 +839,8 @@ impl SetupFlow {
     }
 
     fn play_in_steam(&mut self) {
+        // Each attempt owns its feedback, even when validation stops the launch.
+        self.launch_error = Arc::default();
         if let Err(err) = self.game.verify_location() {
             return self.show_error(&err.to_string());
         }
@@ -848,7 +852,9 @@ impl SetupFlow {
             },
         };
         let event = match &self.client {
-            Some(client) => SetupEvent::OpenManager(client.root.clone(), game_id),
+            Some(client) => {
+                SetupEvent::OpenManager(client.root.clone(), game_id, self.launch_error.clone())
+            }
             None => SetupEvent::OpenUri(format!("steam://rungameid/{game_id}")),
         };
         self.events.push(event);

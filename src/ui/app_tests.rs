@@ -1512,9 +1512,7 @@ fn shadow_folder_picker_ignores_setup_shortcuts_even_with_a_ready_client() -> an
     Ok(())
 }
 
-#[test]
-fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<()> {
-    let fixture = Fixture::new(&[]);
+fn shadow_finish(fixture: &Fixture) -> anyhow::Result<Harness<'static, AdventureModsApp>> {
     let game = fixture.library.join("My Shadow");
     let steam = fixture.library.join("Selected Steam");
     std::fs::create_dir_all(steam.join("config"))?;
@@ -1561,6 +1559,26 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
     });
     assert!(steam.join("dotnet").is_file());
     assert!(steam.join("manager").is_file());
+    Ok(view)
+}
+
+fn fail_manager_launch(view: &mut Harness<'_, AdventureModsApp>) {
+    view.state_mut().services.open_manager = |_, _| Err(std::io::Error::other("unavailable"));
+    press(view, "Open Manager");
+    run_until(view, "launcher error", |app| app.visible_status().is_some());
+    assert!(
+        view.state()
+            .visible_status()
+            .is_some_and(|(text, error)| error && text.contains("Selected Steam"))
+    );
+}
+
+#[test]
+fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let mut view = shadow_finish(&fixture)?;
+    let game = fixture.library.join("My Shadow");
+    let steam = fixture.library.join("Selected Steam");
     press(&mut view, "Open Manager");
     run_until(&mut view, "manager launch", |_| {
         std::fs::read_to_string(steam.join("opened")).is_ok_and(|id| !id.is_empty())
@@ -1568,35 +1586,94 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
     assert!(fixture.opened.borrow().is_empty());
     let expected = shadow::launch_id(&game)?.to_string();
     assert_eq!(std::fs::read_to_string(steam.join("opened"))?, expected);
-    view.state_mut().services.open_manager = |_, _| Err(std::io::Error::other("unavailable"));
-    press(&mut view, "Open Manager");
-    run_until(&mut view, "launcher error", |app| app.status.is_some());
-    assert!(
-        view.state()
-            .status
-            .as_ref()
-            .is_some_and(|(text, error)| *error && text.contains("Selected Steam"))
-    );
+    fail_manager_launch(&mut view);
     view.state_mut().services.open_manager =
         |root, id| std::fs::write(root.join("retried"), id.to_string());
-    let (previous, error) = mpsc::channel();
-    view.state_mut().launch_error = Some(error);
     press(&mut view, "Open Manager");
     run_until(&mut view, "manager retry", |_| {
         std::fs::read_to_string(steam.join("retried")).is_ok_and(|id| id == expected)
     });
     assert!(
-        view.state().status.is_none(),
+        view.state().visible_status().is_none(),
         "stale launcher error after retry"
     );
-    assert!(previous.send(steam.clone()).is_err(), "superseded launch");
-
-    let (pending, error) = mpsc::channel();
-    view.state_mut().launch_error = Some(error);
+    let previous = view
+        .state()
+        .setup
+        .as_ref()
+        .expect("setup")
+        .launch_error
+        .clone();
+    press(&mut view, "Open Manager");
+    previous.set("superseded".into()).expect("late failure");
+    assert!(view.state().visible_status().is_none());
+    let pending = view
+        .state()
+        .setup
+        .as_ref()
+        .expect("setup")
+        .launch_error
+        .clone();
     press(&mut view, "Done");
-    assert!(pending.send(steam).is_err(), "launch from a closed setup");
+    pending.set("closed setup".into()).expect("late failure");
+    assert!(view.state().visible_status().is_none());
     run_until(&mut view, "rescan after setup", scanned);
-    assert!(view.state().status.is_none());
+    assert!(view.state().visible_status().is_none());
+    Ok(())
+}
+
+#[test]
+fn shadow_exit_discards_queued_launches() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let mut view = fixture.harness();
+    run_until(&mut view, "scan", scanned);
+    let mut setup = crate::ui::setup::tests::completed_shadow_download(&fixture.library)?;
+    setup.poll();
+    assert_eq!(setup.pad_action_label(), Some("Open Manager"));
+    let app = view.state_mut();
+    app.setup = Some(setup);
+    app.pad_presses
+        .extend([PadButton::Start, PadButton::Action]);
+    app.handle_pad_presses();
+    app.handle_setup_events(&egui::Context::default());
+    assert!(app.setup.is_none());
+    assert!(fixture.opened.borrow().is_empty(), "launched after Done");
+    Ok(())
+}
+
+#[test]
+fn shadow_exit_clears_the_launcher_error_before_a_rescan() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let mut view = shadow_finish(&fixture)?;
+    fail_manager_launch(&mut view);
+    let app = view.state_mut();
+    app.pad_presses.push(PadButton::Start);
+    app.handle_pad_presses();
+    app.handle_setup_events(&egui::Context::default());
+    assert!(app.setup.is_none());
+    assert!(app.scanning());
+    assert!(
+        app.visible_status().is_none(),
+        "launcher error shown on welcome screen"
+    );
+    Ok(())
+}
+
+#[test]
+fn shadow_launch_error_does_not_mask_a_moved_game() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let mut view = shadow_finish(&fixture)?;
+    fail_manager_launch(&mut view);
+    std::fs::rename(
+        fixture.library.join("My Shadow"),
+        fixture.library.join("moved"),
+    )?;
+    press(&mut view, "Open Manager");
+    assert!(
+        view.state().visible_status().is_none(),
+        "old error beside new folder error"
+    );
+    view.get_by_label("That installation is no longer available.");
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! The window: header, status banner, the current screen, dialogs and toasts.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 
 use egui::{Align2, RichText, Ui, Vec2};
 
@@ -164,7 +164,6 @@ pub struct AdventureModsApp {
     toasts: Vec<Toast>,
     dialog: Option<Dialog>,
     restoring: Option<(GameKind, Receiver<anyhow::Result<RestoreReport>>)>,
-    launch_error: Option<Receiver<PathBuf>>,
     granting: Option<(FolderRequest, Receiver<Option<PathBuf>>)>,
     images: Option<ImageCache>,
     gamepad: Option<Gamepad>,
@@ -194,7 +193,6 @@ impl AdventureModsApp {
             toasts: Vec::new(),
             dialog: None,
             restoring: None,
-            launch_error: None,
             granting: None,
             images: None,
             gamepad: None,
@@ -257,6 +255,19 @@ impl AdventureModsApp {
 
     pub fn show_status(&mut self, message: impl Into<String>, is_error: bool) {
         self.status = Some((message.into(), is_error));
+    }
+
+    fn visible_status(&self) -> Option<(&str, bool)> {
+        if let Some(message) = self
+            .setup
+            .as_ref()
+            .and_then(|setup| setup.launch_error.get())
+        {
+            return Some((message, true));
+        }
+        self.status
+            .as_ref()
+            .map(|(text, error)| (text.as_str(), *error))
     }
 
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
@@ -433,7 +444,6 @@ impl AdventureModsApp {
 
     fn close_setup(&mut self) {
         self.setup = None;
-        self.launch_error = None;
         self.welcome.focus_first();
         // Setup changes what each game card shows.
         self.detect_games();
@@ -465,7 +475,10 @@ impl AdventureModsApp {
         };
         for event in setup.take_events() {
             match event {
-                SetupEvent::Exit => self.close_setup(),
+                SetupEvent::Exit => {
+                    self.close_setup();
+                    return;
+                }
                 SetupEvent::ChooseSteamFolder => {
                     let initial = crate::steam::library::steam_roots()
                         .into_iter()
@@ -479,18 +492,17 @@ impl AdventureModsApp {
                     self.granting = Some((FolderRequest::ShadowSteam, answer));
                 }
                 SetupEvent::OpenUri(uri) => (self.services.open_uri)(&uri),
-                SetupEvent::OpenManager(root, id) => {
+                SetupEvent::OpenManager(root, id, failure) => {
                     // Steam can keep the command alive for its entire session.
-                    // Only the latest attempt can report an error on this screen.
-                    self.status = None;
-                    let (errors, result) = mpsc::channel();
-                    self.launch_error = Some(result);
                     let launch = self.services.open_manager;
                     let ctx = ctx.clone();
                     std::thread::spawn(move || {
                         if let Err(err) = launch(&root, id) {
                             tracing::warn!("Could not open SA Mod Manager: {err}");
-                            let _ = errors.send(root);
+                            let _ = failure.set(trf!(
+                                "Open SA Mod Manager from the Steam library at {path}.",
+                                path = shadow::host_path(&root).display()
+                            ));
                             ctx.request_repaint();
                         }
                     });
@@ -537,18 +549,6 @@ impl AdventureModsApp {
             }
         }
         self.handle_setup_events(ctx);
-        if let Some(errors) = &self.launch_error
-            && let Ok(root) = errors.try_recv()
-        {
-            self.launch_error = None;
-            self.show_status(
-                trf!(
-                    "Open SA Mod Manager from the Steam library at {path}.",
-                    path = shadow::host_path(&root).display()
-                ),
-                true,
-            );
-        }
         let now = ctx.input(|input| input.time);
         self.toasts.retain(|toast| toast.until > now);
     }
@@ -730,7 +730,7 @@ impl AdventureModsApp {
         // The chosen game's art stays behind setup too.
         self.welcome.paint_backdrops(&ctx);
         self.show_header(ui);
-        if let Some((message, is_error)) = self.status.clone() {
+        if let Some((message, is_error)) = self.visible_status() {
             egui::Panel::top("status")
                 .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 8)))
                 .show_separator_line(false)
@@ -738,7 +738,7 @@ impl AdventureModsApp {
                     widgets::banner(
                         ui,
                         if is_error { Tone::Error } else { Tone::Accent },
-                        &message,
+                        message,
                     );
                 });
         }
