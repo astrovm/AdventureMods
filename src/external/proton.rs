@@ -504,6 +504,30 @@ fn steam_libraries(steam_root: &Path, game_steamapps: &Path) -> Vec<PathBuf> {
     dedupe_paths(libraries)
 }
 
+/// Accept only a library this client lists and which contains Proton 10.
+pub(crate) fn granted_proton_library(steam_root: &Path, grant: &Path) -> Option<PathBuf> {
+    steam_libraries(steam_root, &steam_root.join("steamapps"))
+        .iter()
+        .filter_map(|path| library::resolve_granted_steam_library(grant, path))
+        .find(|path| !find_tool_dirs("proton_10", std::slice::from_ref(path), &[]).is_empty())
+}
+
+/// A non-Steam shortcut has no library of its own.
+pub(crate) fn has_proton_10(steam_root: &Path, grants: &[PathBuf]) -> bool {
+    let mut libraries = steam_libraries(steam_root, &steam_root.join("steamapps"));
+    // A document portal path is an alias, not evidence that another client's
+    // Proton installation belongs to the selected Steam library.
+    for library in &mut libraries {
+        if let Some(accessible) = grants
+            .iter()
+            .find_map(|path| library::resolve_granted_steam_library(path, library))
+        {
+            *library = accessible;
+        }
+    }
+    !find_tool_dirs("proton_10", &libraries, &[]).is_empty()
+}
+
 /// Every installed build Steam could mean by `name`, best match first.
 fn find_tool_dirs(name: &str, libraries: &[PathBuf], tool_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let name = name.trim();

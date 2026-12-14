@@ -85,6 +85,7 @@ impl SubtitleLanguage {
                 SubtitleLanguage::Spanish,
                 SubtitleLanguage::German,
             ],
+            GameKind::Shadow => &[],
             GameKind::SA2 => &[
                 SubtitleLanguage::English,
                 SubtitleLanguage::German,
@@ -146,6 +147,7 @@ pub fn subtitle_settings_key(game_kind: GameKind) -> &'static str {
     match game_kind {
         GameKind::SADX => "sadx-subtitle-language",
         GameKind::SA2 => "sa2-subtitle-language",
+        GameKind::Shadow => "shadow-subtitle-language",
     }
 }
 
@@ -153,6 +155,7 @@ pub fn voice_settings_key(game_kind: GameKind) -> &'static str {
     match game_kind {
         GameKind::SADX => "sadx-voice-language",
         GameKind::SA2 => "sa2-voice-language",
+        GameKind::Shadow => "shadow-voice-language",
     }
 }
 
@@ -160,6 +163,7 @@ pub fn mods_settings_key(game_kind: GameKind) -> &'static str {
     match game_kind {
         GameKind::SADX => "sadx-mods",
         GameKind::SA2 => "sa2-mods",
+        GameKind::Shadow => "shadow-mods",
     }
 }
 
@@ -194,7 +198,7 @@ pub fn app_settings() -> Option<Settings> {
     Settings::load()
 }
 
-/// Steam libraries the user granted access to through the folder picker.
+/// Steam libraries and native game folders granted through the folder picker.
 pub fn load_extra_library_paths(settings: Option<&Settings>) -> Vec<PathBuf> {
     settings
         .map(|settings| {
@@ -341,7 +345,16 @@ impl Default for DebugSettings {
 // --- Shared file writers ---
 
 pub fn write_manager_json(game_path: &Path, game_kind: GameKind) -> Result<()> {
-    let wine_path = linux_to_wine_path(game_path);
+    let (dir, wine_path) = if game_kind == GameKind::Shadow {
+        let dir = crate::steam::shadow::manager_dir(game_path).join("SAManager");
+        let host = crate::steam::shadow::host_path(game_path);
+        (
+            dir,
+            linux_to_wine_path(&host).trim_end_matches('\\').to_owned(),
+        )
+    } else {
+        (game_path.join("SAManager"), linux_to_wine_path(game_path))
+    };
     let manager = ManagerJson {
         settings_version: 3,
         current_set_game: 0,
@@ -369,10 +382,32 @@ pub fn write_manager_json(game_path: &Path, game_kind: GameKind) -> Result<()> {
         use_software_rendering: true,
     };
 
-    let dir = game_path.join("SAManager");
     std::fs::create_dir_all(&dir)?;
-    let json = serde_json::to_string_pretty(&manager)?;
-    std::fs::write(dir.join("Manager.json"), json).context("Failed to write Manager.json")
+    let path = dir.join("Manager.json");
+    let mut json = serde_json::to_value(&manager)?;
+    if game_kind == GameKind::Shadow && path.try_exists()? {
+        // The portable manager can be customized after the first run. Keep
+        // its other games, theme and update preferences when the folder moves.
+        let mut previous: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let games = previous
+            .get_mut("GameEntries")
+            .and_then(serde_json::Value::as_array_mut)
+            .context("Invalid GameEntries in Manager.json")?;
+        let entry = &json["GameEntries"][0];
+        if let Some(index) = games.iter().position(|game| game["Type"] == entry["Type"]) {
+            games[index]["Directory"] = entry["Directory"].clone();
+            games[index]["Executable"] = entry["Executable"].clone();
+            previous["CurrentSetGame"] = index.into();
+        } else {
+            games.insert(0, entry.clone());
+            previous["CurrentSetGame"] = 0.into();
+        }
+        json = previous;
+    }
+    let mut temp = super::common::replacement_file(&path)?;
+    serde_json::to_writer_pretty(&mut temp, &json)?;
+    temp.persist(path).context("Failed to write Manager.json")?;
+    Ok(())
 }
 
 pub fn write_profiles_json(game_path: &Path, rel_dir: &str) -> Result<()> {
@@ -442,6 +477,22 @@ pub fn generate_config(
             height,
             language_selection,
         ),
+        GameKind::Shadow => {
+            // A manager save or manual edit may have changed a folder since
+            // the parallel download workers checked it.
+            for entry in selected_mods {
+                super::common::validate_shadow_install(game_path, entry)?;
+            }
+            let selected = selected_mods
+                .iter()
+                .filter_map(|entry| entry.dir_name)
+                .collect::<Vec<_>>();
+            let catalog = super::shadow_catalog::RECOMMENDED_MODS
+                .iter()
+                .filter_map(|entry| entry.dir_name)
+                .collect::<Vec<_>>();
+            super::shadow_profile::apply(game_path, &selected, &catalog)
+        }
         GameKind::SA2 => super::sa2_config::generate_sa2_config(
             game_path,
             selected_mods,
@@ -752,5 +803,68 @@ mod tests {
             load_language_selection(Some(&settings), GameKind::SA2),
             LanguageSelection::defaults_for(GameKind::SA2)
         );
+    }
+
+    #[test]
+    fn shadow_manager_tracks_the_selected_game_and_keeps_custom_options() -> Result<()> {
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let manager = crate::steam::shadow::manager_dir(path).join("SAManager/Manager.json");
+        let kind = GameKind::Shadow;
+        assert!(SubtitleLanguage::supported_for(kind).is_empty());
+        assert_eq!(subtitle_settings_key(kind), "shadow-subtitle-language");
+        assert_eq!(voice_settings_key(kind), "shadow-voice-language");
+        assert_eq!(mods_settings_key(kind), "shadow-mods");
+        write_manager_json(path, kind)?;
+        assert!(!path.join("SAManager").exists());
+        let read = || -> Result<Value> { Ok(serde_json::from_slice(&std::fs::read(&manager)?)?) };
+        let fresh = read()?;
+        let shadow = &fresh["GameEntries"][0];
+        assert_eq!(shadow["Type"], 3);
+        assert_eq!(shadow["Name"], "Shadow Recompiled");
+        assert_eq!(shadow["Executable"], "ShadowRecomp.exe");
+        assert_eq!(
+            shadow["Directory"],
+            linux_to_wine_path(path).trim_end_matches('\\')
+        );
+        assert_eq!(fresh["UseSoftwareRendering"], true);
+        let other = json!({"Type": 2, "Directory":"original", "Executable":"sonic2app.exe"});
+        for (games, index) in [
+            (json!([other]), 0),
+            (
+                json!([other,{"Type":3,"Directory":"old","Executable":"old","Custom":42}]),
+                1,
+            ),
+        ] {
+            let doc = json!({"Theme":5,"GameEntries":games,"CurrentSetGame":99,"UpdateSettings":{"EnableManagerBootCheck":false}});
+            std::fs::write(&manager, doc.to_string())?;
+            write_manager_json(path, kind)?;
+            let changed = read()?;
+            assert_eq!(changed["Theme"], 5);
+            assert_eq!(changed["UpdateSettings"], doc["UpdateSettings"]);
+            assert_eq!(changed["CurrentSetGame"], index);
+            assert_eq!(changed["GameEntries"].as_array().expect("games").len(), 2);
+            assert_eq!(changed["GameEntries"][1 - index], other);
+            assert_eq!(
+                changed["GameEntries"][index]["Directory"],
+                shadow["Directory"]
+            );
+            assert_eq!(
+                changed["GameEntries"][index]["Executable"],
+                shadow["Executable"]
+            );
+            if index == 1 {
+                assert_eq!(changed["GameEntries"][index]["Custom"], 42);
+            }
+            write_manager_json(path, kind)?;
+            assert_eq!(changed, read()?);
+        }
+        for bad in ["{", "[]", "false", "null", r#"{"GameEntries":1}"#] {
+            std::fs::write(&manager, bad)?;
+            assert!(write_manager_json(path, kind).is_err());
+            assert_eq!(std::fs::read_to_string(&manager)?, bad);
+        }
+        Ok(())
     }
 }

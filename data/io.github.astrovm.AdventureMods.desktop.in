@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=@APP_NAME_RAW@
-Comment=Set up Sonic Adventure mods
+Comment=Set up Sonic Adventure and Shadow Recompiled mods
 Type=Application
 Exec=adventure-mods
 Icon=@APP_ID_RAW@
 Terminal=false
 Categories=Game;
-Keywords=sonic;adventure;mods;sadx;sa2;
+Keywords=sonic;adventure;mods;sadx;sa2;shadow;recompiled;
 StartupWMClass=@APP_ID_RAW@

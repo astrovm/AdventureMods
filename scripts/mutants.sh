@@ -6,13 +6,13 @@
 # Tests run with cargo-nextest, one process per test, like CI: they change
 # environment variables. The window tests need a display, so run this under
 # xvfb-run on a machine without one.
-# Usage: scripts/mutants.sh diff BASE   mutants in the lines of src/ changed since BASE
+# Usage: scripts/mutants.sh diff BASE [K/N]   all or part of the changed lines in src/
 #        scripts/mutants.sh shard K/N   the Kth of N equal parts of every mutant
 # Exits 2 when a mutant was missed and 3 when one timed out (cargo-mutants).
 # Results land in build/mutants/mutants.out, or MUTANTS_OUTPUT.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-usage='Usage: scripts/mutants.sh diff BASE | shard K/N'
+usage='Usage: scripts/mutants.sh diff BASE [K/N] | shard K/N'
 version=27.1.0
 if [[ $(cargo mutants --version 2>/dev/null) != "cargo-mutants $version" ]]; then
     # Unlocked, so it builds with crossbeam-epoch 0.9.20 or later: its lock
@@ -22,6 +22,9 @@ fi
 output=${MUTANTS_OUTPUT:-build/mutants}
 mkdir -p "$output"
 args=(--test-tool nextest --no-shuffle --output "$output"
+    # Run unit tests for both targets on each mutation. CI and coverage
+    # exercise the full installer and desktop flows once on the real code.
+    --cargo-arg=--lib --cargo-arg=--bins
     --timeout "${MUTANTS_TIMEOUT:-300}"
     # CI tests the unchanged code in its own jobs.
     --baseline skip)
@@ -35,9 +38,18 @@ case "${1:-}" in
         git diff "$(git merge-base "$base" HEAD)" HEAD -- 'src/*.rs' > "$diff"
         if [[ ! -s $diff ]]; then
             echo 'No source changes to mutate.'
+            # Produce an explicit empty part. A missing part is a failed run.
+            if [[ -n ${3:-} ]]; then
+                mkdir -p "$output/mutants.out"
+                echo '[]' >"$output/mutants.out/mutants.json"
+                for list in caught missed timeout unviable; do
+                    : >"$output/mutants.out/$list.txt"
+                done
+            fi
             exit 0
         fi
         args+=(--in-diff "$diff")
+        if [[ -n ${3:-} ]]; then args+=(--shard "$3" --sharding round-robin); fi
         ;;
     shard)
         args+=(--shard "${2:?$usage}" --sharding round-robin)

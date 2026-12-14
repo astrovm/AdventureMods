@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -9,7 +9,12 @@ const GAMEBANANA_API_BASE: &str =
     "https://api.gamebanana.com/Core/Item/Data?fields=Files().aFiles()";
 
 use super::steps::StepId;
-use super::{config, sa2, sadx, types};
+use super::{config, sa2, sadx, shadow_catalog, shadow_profile, types};
+use crate::steam::shadow;
+use crate::trf;
+
+#[path = "shadow_mods.rs"]
+mod shadow_mods;
 pub use types::{ModEntry, ModLink, ModPreset, ModSource};
 
 /// GitHub release URL for SA Mod Manager (x64).
@@ -31,8 +36,13 @@ const SA2_MOD_LOADER_URL: &str =
 pub fn resolve_download_url(source: &ModSource) -> Result<String> {
     match source {
         ModSource::GameBananaItem { item_type, item_id } => {
-            resolve_gamebanana_item_url(item_type, *item_id)
+            resolve_gamebanana_item(item_type, *item_id, None).map(|(url, _)| url)
         }
+        ModSource::GameBananaVariant {
+            item_type,
+            item_id,
+            tag,
+        } => resolve_gamebanana_item(item_type, *item_id, Some(tag)).map(|(url, _)| url),
         ModSource::DirectUrl { url } => Ok(rewrite_direct_url(url)),
     }
 }
@@ -58,34 +68,49 @@ pub(crate) fn env_or_default(var: &str, default: &'static str) -> String {
     std::env::var(var).unwrap_or_else(|_| default.to_string())
 }
 
-/// Query the GameBanana Core API for the latest file of an item and return its download URL.
-fn resolve_gamebanana_item_url(item_type: &str, item_id: u32) -> Result<String> {
-    resolve_gamebanana_item(item_type, item_id).map(|(url, _)| url)
-}
-
 /// How many bytes installing `mod_entry` downloads, if the source says.
 ///
 /// Must be called from a blocking thread (e.g. `std::thread::spawn`).
 pub fn mod_download_size(mod_entry: &ModEntry) -> Result<Option<u64>> {
     match &mod_entry.source {
         ModSource::GameBananaItem { item_type, item_id } => {
-            resolve_gamebanana_item(item_type, *item_id).map(|(_, size)| size)
+            resolve_gamebanana_item(item_type, *item_id, None).map(|(_, size)| size)
         }
+        ModSource::GameBananaVariant {
+            item_type,
+            item_id,
+            tag,
+        } => resolve_gamebanana_item(item_type, *item_id, Some(tag)).map(|(_, size)| size),
         ModSource::DirectUrl { url } => download::remote_size(&rewrite_direct_url(url)),
     }
 }
 
 /// Whether `mod_entry` is already installed in the game's mods folder.
 pub fn is_mod_installed(game_path: &Path, mod_entry: &ModEntry) -> bool {
+    if is_shadow_mod(mod_entry) {
+        return validate_shadow_install(game_path, mod_entry).is_ok();
+    }
     mod_entry
         .dir_name
         .is_some_and(|dir_name| mod_install_is_complete(&game_path.join("mods").join(dir_name)))
 }
 
+pub(crate) fn validate_shadow_install(game: &Path, entry: &ModEntry) -> Result<()> {
+    let name = entry.dir_name.context("Missing Shadow mod folder")?;
+    shadow_mods::validate_installed(&game.join("mods").join(name), entry)
+        .with_context(|| trf!("Failed to install mods: {mods}", mods = entry.name))
+}
+
 /// The latest file of a GameBanana item: its download URL and size in bytes.
-fn resolve_gamebanana_item(item_type: &str, item_id: u32) -> Result<(String, Option<u64>)> {
+fn resolve_gamebanana_item(
+    item_type: &str,
+    item_id: u32,
+    tag: Option<&str>,
+) -> Result<(String, Option<u64>)> {
     let (url, dl_base) = gamebanana_item_urls(item_type, item_id);
-    download::block_on(fetch_gamebanana_item(&url, &dl_base, item_type, item_id))?
+    download::block_on(fetch_gamebanana_item(
+        &url, &dl_base, item_type, item_id, tag,
+    ))?
 }
 
 /// The Core API URL listing an item's files, and the base its downloads use.
@@ -105,6 +130,7 @@ async fn fetch_gamebanana_item(
     dl_base: &str,
     item_type: &str,
     item_id: u32,
+    tag: Option<&str>,
 ) -> Result<(String, Option<u64>)> {
     let body = download::client()
         .get(url)
@@ -129,6 +155,14 @@ async fn fetch_gamebanana_item(
 
     let (latest_id, size) = files
         .values()
+        .filter(|file| {
+            tag.is_none_or(|tag| {
+                file["_sFile"].as_str().is_some_and(|name| {
+                    name.split(['_', '.', '-'])
+                        .any(|part| part.eq_ignore_ascii_case(tag))
+                })
+            })
+        })
         .filter_map(|v| {
             let id = v.get("_idRow").and_then(|id| id.as_u64())?;
             Some((id, v.get("_nFilesize").and_then(|size| size.as_u64())))
@@ -145,10 +179,17 @@ fn sa_mod_manager_url() -> String {
     env_or_default("ADVENTURE_MODS_URL_SA_MOD_MANAGER", SA_MOD_MANAGER_URL)
 }
 
-fn mod_loader_url(game_kind: GameKind) -> String {
+fn mod_loader(game_kind: GameKind) -> Option<(&'static str, String)> {
     match game_kind {
-        GameKind::SADX => env_or_default("ADVENTURE_MODS_URL_SADX_MOD_LOADER", SADX_MOD_LOADER_URL),
-        GameKind::SA2 => env_or_default("ADVENTURE_MODS_URL_SA2_MOD_LOADER", SA2_MOD_LOADER_URL),
+        GameKind::SADX => Some((
+            "SADXModLoader.dll",
+            env_or_default("ADVENTURE_MODS_URL_SADX_MOD_LOADER", SADX_MOD_LOADER_URL),
+        )),
+        GameKind::SA2 => Some((
+            "SA2ModLoader.dll",
+            env_or_default("ADVENTURE_MODS_URL_SA2_MOD_LOADER", SA2_MOD_LOADER_URL),
+        )),
+        GameKind::Shadow => None, // Native mod loader.
     }
 }
 
@@ -157,6 +198,7 @@ pub fn recommended_mods_for_game(kind: GameKind) -> &'static [ModEntry] {
     match kind {
         GameKind::SADX => sadx::RECOMMENDED_MODS,
         GameKind::SA2 => sa2::RECOMMENDED_MODS,
+        GameKind::Shadow => shadow_catalog::RECOMMENDED_MODS,
     }
 }
 
@@ -165,6 +207,7 @@ pub fn presets_for_game(kind: GameKind) -> &'static [ModPreset] {
     match kind {
         GameKind::SADX => sadx::PRESETS,
         GameKind::SA2 => &[], // No presets for SA2 yet
+        GameKind::Shadow => shadow_catalog::PRESETS,
     }
 }
 
@@ -175,9 +218,9 @@ pub fn presets_for_game(kind: GameKind) -> &'static [ModPreset] {
 pub fn is_step_complete(step_id: StepId, game: &Game) -> bool {
     let p = &game.path;
     match step_id {
-        StepId::SteamConfig => proton::prefix_state(p, game.kind.app_id())
-            .map(|state| matches!(state, proton::PrefixState::Ready))
-            .unwrap_or(false),
+        StepId::SteamConfig => game.kind.app_id().is_some_and(|id| {
+            matches!(proton::prefix_state(p, id), Ok(proton::PrefixState::Ready))
+        }),
 
         StepId::Dotnet => false,
 
@@ -207,6 +250,7 @@ pub fn is_step_complete(step_id: StepId, game: &Game) -> bool {
 /// config and the Proton prefix (both can be slow to read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamConfigStatus {
+    pub(crate) client: Option<shadow::Client>,
     pub message: String,
     pub ready: bool,
     /// Setup may continue, but nothing says which Proton version the game
@@ -215,9 +259,29 @@ pub struct SteamConfigStatus {
 }
 
 pub fn steam_config_status(game: &Game) -> SteamConfigStatus {
-    let state = proton::prefix_state(&game.path, game.kind.app_id());
+    steam_config_status_in(game, &[])
+}
+
+pub(crate) fn steam_config_status_in(game: &Game, libraries: &[PathBuf]) -> SteamConfigStatus {
+    let Some(id) = game.kind.app_id() else {
+        let check = shadow::check_setup(&game.path, libraries);
+        return SteamConfigStatus {
+            ready: check.is_ok(),
+            version_unknown: false,
+            message: match &check {
+                Ok(client) => match &client.access_prompt {
+                    None => shadow::setup_message().to_owned(),
+                    Some(prompt) => format!("{}\n\n{prompt}", shadow::setup_message()),
+                },
+                Err(err) => format!("{err:#}"),
+            },
+            client: check.ok(),
+        };
+    };
+    let state = proton::prefix_state(&game.path, id);
     let version_unknown = matches!(state, Ok(proton::PrefixState::UnknownProton { .. }));
     SteamConfigStatus {
+        client: None,
         message: proton::steam_config_message_for_state(game.kind.name(), &state),
         ready: proton::ensure_state_ready(game.kind.name(), state).is_ok(),
         version_unknown,
@@ -225,55 +289,89 @@ pub fn steam_config_status(game: &Game) -> SteamConfigStatus {
 }
 
 pub fn steam_config_message(game: &Game) -> String {
-    proton::steam_config_message(game.kind.name(), &game.path, game.kind.app_id())
+    steam_config_status(game).message
 }
 
 pub fn can_continue_from_steam_config(game: &Game) -> bool {
-    proton::ensure_prefix_ready(&game.path, game.kind.app_id()).is_ok()
+    steam_config_status(game).ready
 }
 
 fn is_mod_manager_fully_installed(game_path: &Path, game_kind: GameKind) -> bool {
     let exe_backed_up = game_path.join("Launcher.exe.bak").exists()
         || game_path.join("Sonic Adventure DX.exe.bak").exists();
-    let loader_extracted = match game_kind {
-        GameKind::SADX => game_path.join("mods/.modloader/SADXModLoader.dll").exists(),
-        GameKind::SA2 => game_path.join("mods/.modloader/SA2ModLoader.dll").exists(),
-    };
-    let dll_swapped = match game_kind {
-        GameKind::SADX => sadx_data_dir(game_path)
-            .and_then(|dir| find_file_icase(&dir, "CHRMODELS_orig.dll"))
-            .is_some(),
-        GameKind::SA2 => find_file_icase(
-            &game_path.join("resource/gd_PC/DLL/Win32"),
-            "Data_DLL_orig.dll",
-        )
-        .is_some(),
-    };
-
-    exe_backed_up && loader_extracted && dll_swapped
+    let loader_dir = game_path.join("mods/.modloader");
+    match game_kind {
+        GameKind::SADX => {
+            exe_backed_up
+                && loader_dir.join("SADXModLoader.dll").exists()
+                && sadx_data_dir(game_path)
+                    .and_then(|dir| find_file_icase(&dir, "CHRMODELS_orig.dll"))
+                    .is_some()
+        }
+        GameKind::SA2 => {
+            exe_backed_up
+                && loader_dir.join("SA2ModLoader.dll").exists()
+                && find_file_icase(
+                    &game_path.join("resource/gd_PC/DLL/Win32"),
+                    "Data_DLL_orig.dll",
+                )
+                .is_some()
+        }
+        GameKind::Shadow => has_manager_executable(&shadow::manager_dir(game_path)),
+    }
 }
 
-/// Download and install SA Mod Manager and the mod loader into the game directory.
-///
-/// Downloads the manager from GitHub, extracts, and replaces Launcher.exe with
-/// SAModManager.exe (backing up the original). Then downloads and extracts
-/// the mod loader DLLs.
-///
-/// Must be called from a blocking thread (e.g. `std::thread::spawn`).
+/// Install a separate manager for the native game. Steam releases instead
+/// launch the manager in place of the original launcher and need a loader DLL.
 pub fn install_mod_manager(
     game_path: &Path,
     game_kind: GameKind,
     progress: Option<download::ProgressFn>,
 ) -> Result<()> {
+    install_mod_manager_in(game_path, game_kind, progress, None)
+}
+
+pub(crate) fn install_mod_manager_in(
+    game_path: &Path,
+    game_kind: GameKind,
+    progress: Option<download::ProgressFn>,
+    selected: Option<&shadow::Client>,
+) -> Result<()> {
     let manager_url = sa_mod_manager_url();
-    let manager_record = game_path.join(MANAGER_SOURCE_FILE);
-    if is_mod_manager_fully_installed(game_path, game_kind)
+    let client = (game_kind == GameKind::Shadow)
+        .then(|| shadow::recheck(game_path, selected))
+        .transpose()?;
+    let manager_dir = if client.is_some() {
+        let dir = shadow::manager_dir(game_path);
+        std::fs::create_dir_all(&dir)?;
+        dir
+    } else {
+        game_path.to_path_buf()
+    };
+    let manager_record = manager_dir.join(MANAGER_SOURCE_FILE);
+    // Never turn an arbitrary executable shipped in a game directory into a
+    // new shortcut. Only reuse a previously registered, recorded release.
+    let reusable = client.as_ref().is_none_or(|client| {
+        client.registered
+            && ModSourceRecord::read_file(&manager_record)
+                .is_some_and(|source| source.url == manager_url)
+    });
+    if reusable
+        && is_mod_manager_fully_installed(game_path, game_kind)
         && component_is_current(&manager_record, &manager_url)
     {
         tracing::info!("SA Mod Manager is up to date");
     } else {
-        install_manager_release(game_path, &manager_url, progress)?;
+        install_manager_release(&manager_dir, &manager_url, progress)?;
+        if game_kind != GameKind::Shadow {
+            install_as_steam_launcher(game_path, &manager_dir.join("SAModManager.exe"))?;
+        }
         record_component_source(&manager_record, &manager_url);
+    }
+
+    if let Some(client) = client {
+        config::write_manager_json(game_path, game_kind)?;
+        return shadow::register(game_path, client);
     }
 
     // The loader has its own releases, so it is checked separately.
@@ -281,8 +379,60 @@ pub fn install_mod_manager(
     Ok(())
 }
 
-/// Download the SA Mod Manager release at `manager_url` and put it in place of
-/// the game's Steam launch executable, backing that up the first time.
+/// A rename must respect read-only files even in a writable directory.
+/// Stage on the destination filesystem so a failed write cannot truncate it.
+pub(super) fn replacement_file(path: &Path) -> Result<tempfile::NamedTempFile> {
+    let dir = path.parent().context("Missing destination folder")?;
+    let temp = tempfile::NamedTempFile::new_in(dir)?;
+    if let Some(permissions) = writable_permissions(path)? {
+        temp.as_file().set_permissions(permissions)?;
+    }
+    Ok(temp)
+}
+
+fn write_metadata(path: &Path, content: &str) -> Result<()> {
+    use std::io::Write;
+    let mut file = replacement_file(path)?;
+    file.write_all(content.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
+}
+
+/// Keep the previous installation at the staging path until the caller
+/// commits. An unsupported filesystem fails without replacing either file.
+pub(super) fn exchange(staged: &Path, live: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, staged, CWD, live, RenameFlags::EXCHANGE)
+        .with_context(|| format!("Could not replace {}", live.display()))
+}
+
+pub(super) fn writable_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> {
+    let metadata = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    anyhow::ensure!(
+        metadata.is_file(),
+        "Expected a regular file at {}",
+        path.display()
+    );
+    let permissions = metadata.permissions();
+    anyhow::ensure!(
+        !permissions.readonly(),
+        "File is read-only: {}",
+        path.display()
+    );
+    std::fs::OpenOptions::new().write(true).open(path)?;
+    Ok(Some(permissions))
+}
+
+fn has_manager_executable(dir: &Path) -> bool {
+    dir.join("SAModManager.exe")
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+}
+
+/// Extract the portable x64 release without changing any game files.
 fn install_manager_release(
     game_path: &Path,
     manager_url: &str,
@@ -296,14 +446,15 @@ fn install_manager_release(
     archive::extract(&archive_path, &extract_dir)?;
 
     let manager_exe = extract_dir.join("SAModManager.exe");
-    if !manager_exe.is_file() {
+    if !has_manager_executable(&extract_dir) {
         anyhow::bail!("SAModManager.exe not found in release archive");
     }
 
     let dest_exe = game_path.join("SAModManager.exe");
-    std::fs::copy(&manager_exe, &dest_exe)
+    let mut file = replacement_file(&dest_exe)?;
+    std::io::copy(&mut std::fs::File::open(manager_exe)?, &mut file)?;
+    file.persist(&dest_exe)
         .context("Failed to copy SAModManager.exe to game directory")?;
-    install_as_steam_launcher(game_path, &dest_exe)?;
 
     tracing::info!("SA Mod Manager installed to {}", game_path.display());
     Ok(())
@@ -346,12 +497,9 @@ pub fn install_mod_loader(
     game_kind: GameKind,
     progress: Option<download::ProgressFn>,
 ) -> Result<()> {
-    let loader_dll = match game_kind {
-        GameKind::SADX => "SADXModLoader.dll",
-        GameKind::SA2 => "SA2ModLoader.dll",
+    let Some((loader_dll, url)) = mod_loader(game_kind) else {
+        return Ok(());
     };
-
-    let url = mod_loader_url(game_kind);
     let loader_dir = game_path.join("mods").join(".modloader");
     let loader_record = loader_dir.join(MOD_SOURCE_FILE);
     if loader_dir.join(loader_dll).exists() && component_is_current(&loader_record, &url) {
@@ -388,6 +536,7 @@ pub fn install_mod_loader(
 /// - SA2:  `resource/gd_PC/DLL/Win32/Data_DLL.dll` → `…/Data_DLL_orig.dll`
 fn install_loader_dll(game_path: &Path, game_kind: GameKind) -> Result<()> {
     let (loader_dll_name, data_dll_path, orig_dll_path) = match game_kind {
+        GameKind::Shadow => return Ok(()),
         GameKind::SADX => {
             let sys = sadx_data_dir(game_path).unwrap_or_else(|| config::system_dir(game_path));
             // The DLL may have different casing on Linux (e.g. CHRMODELS.DLL vs
@@ -505,17 +654,74 @@ enum ModArchiveNeed {
     },
 }
 
+fn is_shadow_mod(entry: &ModEntry) -> bool {
+    shadow_catalog::RECOMMENDED_MODS
+        .iter()
+        .any(|m| m.slug == entry.slug)
+}
+
+/// A folder name alone is not proof of ownership. In particular, a manual
+/// copy may be a different mod or a different aspect-ratio variant.
+pub(super) fn can_manage_shadow_mod(mods: &Path, name: &str) -> bool {
+    let dest = mods.join(name);
+    match dest.symlink_metadata() {
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) => {
+            meta.is_dir()
+                && ModSourceRecord::read(&dest)
+                    .is_some_and(|source| source.folder.as_deref() == Some(name))
+        }
+    }
+}
+
+/// The user must inspect both copies before another installation attempt.
+#[derive(Debug)]
+pub(super) struct ModChanged(pub String);
+
+impl std::fmt::Display for ModChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub(super) fn check_shadow_destination(mods: &Path, name: &str) -> Result<()> {
+    if !can_manage_shadow_mod(mods, name) {
+        let message = trf!(
+            "Move the existing folder {path} or deselect this mod.",
+            path = mods.join(name).display()
+        );
+        anyhow::bail!("{message}");
+    }
+    Ok(())
+}
+
+pub(crate) fn check_shadow_mods(game: &Path, selected: &[&ModEntry]) -> Result<()> {
+    let mods = game.join("mods");
+    anyhow::ensure!(
+        !mods.is_symlink(),
+        "Cannot install through a linked mods folder"
+    );
+    let mut folders = Vec::new();
+    for entry in selected {
+        let folder = entry.dir_name.context("Missing Shadow mod folder")?;
+        check_shadow_destination(&mods, folder)?;
+        folders.push(folder);
+    }
+    shadow_profile::validate(game, &folders)
+}
+
 /// Decide whether `mod_entry` must be downloaded, checking an installed copy
 /// against its source so updates are fetched and current mods are kept.
 fn mod_archive_need(game_path: &Path, mod_entry: &ModEntry) -> Result<ModArchiveNeed> {
     let mods_dir = game_path.join("mods");
+    if is_shadow_mod(mod_entry) {
+        check_shadow_mods(game_path, &[mod_entry])?;
+    }
     let installed_dir = mod_entry
         .dir_name
         .map(|dir_name| mods_dir.join(dir_name))
         .filter(|dest| dest.is_dir());
-    let installed_complete = installed_dir
-        .as_deref()
-        .is_some_and(mod_install_is_complete);
+    let installed_complete = is_mod_installed(game_path, mod_entry);
 
     let url = match resolve_download_url(&mod_entry.source) {
         Ok(url) => url,
@@ -584,15 +790,22 @@ fn fetch_cached_archive(
     Ok(archive_path)
 }
 
-/// Archives the prefetch finished, by game folder and mod slug, with the URL
+/// Archives the prefetch finished, by game folder, mod slug and source, with the URL
 /// they came from and whether the install records a remote validator.
 type PrefetchedArchives =
-    std::collections::HashMap<(std::path::PathBuf, &'static str), (String, bool)>;
+    std::collections::HashMap<(std::path::PathBuf, &'static str, ModSource), (String, bool)>;
 
 fn prefetched_archives() -> &'static std::sync::Mutex<PrefetchedArchives> {
     static PREFETCHED: std::sync::OnceLock<std::sync::Mutex<PrefetchedArchives>> =
         std::sync::OnceLock::new();
     PREFETCHED.get_or_init(Default::default)
+}
+
+pub(super) fn forget_prefetched_archives(game_path: &Path) {
+    prefetched_archives()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(path, _, _), _| path != game_path);
 }
 
 /// The prefetched archive for `mod_entry`, if it is still in the cache. The
@@ -602,7 +815,7 @@ fn take_prefetched_archive(game_path: &Path, mod_entry: &ModEntry) -> Option<(St
     prefetched_archives()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&(game_path.to_path_buf(), mod_entry.slug))
+        .remove(&(game_path.to_path_buf(), mod_entry.slug, mod_entry.source))
         .filter(|(url, _)| cached_archive_path(url).is_file())
 }
 
@@ -623,7 +836,7 @@ pub fn prefetch_mod_archive(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
-                (game_path.to_path_buf(), mod_entry.slug),
+                (game_path.to_path_buf(), mod_entry.slug, mod_entry.source),
                 (url, check_remote_validator),
             );
     }
@@ -662,14 +875,16 @@ pub fn install_mod_with_progress(
     }
 
     if let Some(dir_name) = mod_entry.dir_name {
-        // We know the target directory name. Find mod.ini in the staging
-        // tree to locate the mod's content root, then move it into place.
-        let dest = mods_dir.join(dir_name);
-        let content_root = find_mod_root(&staging_dir).unwrap_or(staging_dir.clone());
-        replace_mod_dir(&content_root, &dest)?;
-        write_default_settings(&dest, mod_entry.slug)?;
-        normalize_mod_version(&dest)?;
-        record_mod_source(&dest, &url, check_remote_validator);
+        if is_shadow_mod(mod_entry) {
+            shadow_mods::install(temp_dir, &archive_path, mod_entry, &mods_dir, dir_name, url)?;
+        } else {
+            let content_root = find_mod_root(&staging_dir).unwrap_or(staging_dir.clone());
+            let dest = mods_dir.join(dir_name);
+            replace_mod_dir(&content_root, &dest)?;
+            write_default_settings(&dest, mod_entry.slug)?;
+            normalize_mod_version(&dest)?;
+            record_mod_source(&dest, &url, check_remote_validator);
+        }
     } else {
         let installed_dir = install_passthrough_mod(&staging_dir, &mods_dir)?;
         normalize_mod_version(&installed_dir)?;
@@ -700,6 +915,7 @@ const MAX_CACHED_ARCHIVE_AGE: std::time::Duration = std::time::Duration::from_se
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ModSourceRecord {
+    folder: Option<String>,
     url: String,
     validator: Option<String>,
 }
@@ -710,10 +926,16 @@ impl ModSourceRecord {
     }
 
     fn read_file(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return None;
+        }
         let content = std::fs::read_to_string(path).ok()?;
         let mut record = Self::default();
         for line in content.lines() {
             match line.split_once('=') {
+                Some(("folder", value)) => record.folder = Some(value.to_owned()),
                 Some(("url", value)) => record.url = value.to_owned(),
                 Some(("validator", value)) if !value.is_empty() => {
                     record.validator = Some(value.to_owned())
@@ -724,17 +946,20 @@ impl ModSourceRecord {
         (!record.url.is_empty()).then_some(record)
     }
 
-    fn write(&self, mod_dir: &Path) -> std::io::Result<()> {
+    fn write(&self, mod_dir: &Path) -> Result<()> {
         self.write_file(&mod_dir.join(MOD_SOURCE_FILE))
     }
 
-    fn write_file(&self, path: &Path) -> std::io::Result<()> {
-        let content = format!(
+    fn write_file(&self, path: &Path) -> Result<()> {
+        let mut content = format!(
             "url={}\nvalidator={}\n",
             self.url,
             self.validator.as_deref().unwrap_or_default()
         );
-        std::fs::write(path, content)
+        if let Some(folder) = &self.folder {
+            content.push_str(&format!("folder={folder}\n"));
+        }
+        write_metadata(path, &content)
     }
 }
 
@@ -774,6 +999,7 @@ fn record_mod_source(mod_dir: &Path, url: &str, check_validator: bool) {
         None
     };
     let record = ModSourceRecord {
+        folder: None,
         url: url.to_owned(),
         validator,
     };
@@ -818,6 +1044,7 @@ fn record_component_source(record_path: &Path, url: &str) {
         None
     });
     let record = ModSourceRecord {
+        folder: None,
         url: url.to_owned(),
         validator,
     };
@@ -1008,7 +1235,7 @@ fn normalize_mod_version(mod_dir: &Path) -> Result<()> {
 
     let stamp = iso8601_utc(std::time::SystemTime::now());
 
-    std::fs::write(mod_dir.join("mod.version"), format!("{stamp}\n"))?;
+    write_metadata(&mod_dir.join("mod.version"), &format!("{stamp}\n"))?;
     Ok(())
 }
 
@@ -1164,7 +1391,10 @@ macro_rules! recommended_mods_tests {
         fn mod_sources_valid() {
             for m in RECOMMENDED_MODS {
                 match &m.source {
-                    ModSource::GameBananaItem { item_type, item_id } => {
+                    ModSource::GameBananaItem { item_type, item_id }
+                    | ModSource::GameBananaVariant {
+                        item_type, item_id, ..
+                    } => {
                         assert!(
                             !item_type.is_empty(),
                             "Mod '{}' has empty item_type",
@@ -1190,7 +1420,10 @@ macro_rules! recommended_mods_tests {
             let sources: HashSet<String> = RECOMMENDED_MODS
                 .iter()
                 .map(|m| match &m.source {
-                    ModSource::GameBananaItem { item_type, item_id } => {
+                    ModSource::GameBananaItem { item_type, item_id }
+                    | ModSource::GameBananaVariant {
+                        item_type, item_id, ..
+                    } => {
                         format!("gamebanana:{item_type}/{item_id}")
                     }
                     ModSource::DirectUrl { url } => url.to_string(),

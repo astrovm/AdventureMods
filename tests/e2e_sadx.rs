@@ -128,7 +128,8 @@ fn sadx_setup_completes_against_fake_steam_install() {
     assert_eq!(detection.games.len(), 1);
     assert_eq!(detection.games[0].kind, GameKind::SADX);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SADX.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SADX)
+        .expect("install runtimes");
     // A restore that waited for Steam to repair the files is done once the
     // conversion applies cleanly.
     std::fs::write(fixture.game_path.join(".adventure-mods-steam-repair"), "").unwrap();
@@ -298,7 +299,8 @@ fn sadx_setup_can_rerun_on_existing_installation() {
         ),
     ]);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SADX.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SADX)
+        .expect("install runtimes");
     sadx::convert_steam_to_2004(&fixture.game_path, None).unwrap();
     common::install_mod_manager(&fixture.game_path, GameKind::SADX, None).unwrap();
     pipeline::install_selected_mods_and_generate_config_with_progress(
@@ -312,7 +314,8 @@ fn sadx_setup_can_rerun_on_existing_installation() {
     )
     .unwrap();
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SADX.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SADX)
+        .expect("install runtimes");
     sadx::convert_steam_to_2004(&fixture.game_path, None).unwrap();
     common::install_mod_manager(&fixture.game_path, GameKind::SADX, None).unwrap();
     pipeline::install_selected_mods_and_generate_config_with_progress(

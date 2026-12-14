@@ -15,7 +15,7 @@ fn marker(path: &Path, name: &str) -> bool {
     path.join(name).exists()
 }
 
-fn fake_runtimes(path: &Path, _app_id: u32) -> anyhow::Result<()> {
+fn fake_runtimes(path: &Path, _kind: GameKind, _: Option<&shadow::Client>) -> anyhow::Result<()> {
     if marker(path, "panic-dotnet") {
         panic!("runtime installer exploded");
     }
@@ -36,7 +36,12 @@ fn fake_convert(path: &Path, progress: Option<ProgressFn>) -> anyhow::Result<()>
     Ok(())
 }
 
-fn fake_manager(path: &Path, _kind: GameKind, progress: Option<ProgressFn>) -> anyhow::Result<()> {
+fn fake_manager(
+    path: &Path,
+    _kind: GameKind,
+    progress: Option<ProgressFn>,
+    _: Option<&shadow::Client>,
+) -> anyhow::Result<()> {
     if let Some(progress) = progress
         && !marker(path, "quiet-manager")
     {
@@ -132,13 +137,14 @@ fn fake_prefetch(
     let _ = std::fs::write(path.join("prefetched"), mods.len().to_string());
 }
 
-fn fake_steam_status(game: &Game) -> SteamConfigStatus {
+fn fake_steam_status(game: &Game, _: &[PathBuf]) -> SteamConfigStatus {
     if marker(&game.path, "panic-steam") {
         panic!("steam config exploded");
     }
     let version_unknown = marker(&game.path, "proton-unknown");
     let ready = version_unknown || marker(&game.path, "proton-ready");
     SteamConfigStatus {
+        client: None,
         message: if marker(&game.path, "quiet-steam") {
             String::new()
         } else {
@@ -189,10 +195,7 @@ fn game_dir(markers: &[&str]) -> tempfile::TempDir {
 
 fn flow(kind: GameKind, path: &Path, work: SetupWork) -> SetupFlow {
     SetupFlow::new(
-        Game {
-            kind,
-            path: path.to_path_buf(),
-        },
+        Game::new(kind, path.to_path_buf()),
         work,
         LanguageSelection::defaults_for(kind),
         None,
@@ -220,6 +223,22 @@ fn cancelling_without_a_worker_does_not_start_work() {
     assert!(setup.cancelling);
     assert!(!setup.busy());
     assert!(!dir.path().join("installed.txt").exists());
+}
+
+pub(crate) fn completed_shadow_download(path: &Path) -> anyhow::Result<SetupFlow> {
+    let mut setup = flow(GameKind::Shadow, path, work());
+    setup.current = setup.steps.len() - 2;
+    assert_eq!(setup.step().map(|step| step.id), Some(StepId::DownloadMods));
+    let (sender, result) = mpsc::channel();
+    let (_progress_sender, progress) = async_channel::bounded(1);
+    setup.task = Some(RunningTask {
+        cancel: Arc::new(AtomicBool::new(false)),
+        result,
+        progress,
+        samples: Arc::new(ProgressSamples::default()),
+    });
+    sender.send(Ok(()))?;
+    Ok(setup)
 }
 
 #[test]
@@ -1199,10 +1218,7 @@ fn manually_matching_another_preset_updates_its_label_and_picker() {
 }
 
 fn flow_with_mods(kind: GameKind, path: &Path, mods: ModChoice) -> SetupFlow {
-    let game = Game {
-        kind,
-        path: path.to_path_buf(),
-    };
+    let game = Game::new(kind, path.to_path_buf());
     SetupFlow::new(
         game,
         work(),
@@ -1657,6 +1673,7 @@ fn the_secondary_and_next_buttons_recover_from_panics() {
     std::fs::write(dir.path().join("panic-steam"), "").unwrap();
     setup.error = None;
     setup.steam_status = Some(SteamConfigStatus {
+        client: None,
         message: "Ready".into(),
         ready: true,
         version_unknown: false,
@@ -1718,7 +1735,8 @@ fn going_back_with_nothing_to_return_to_leaves_setup() {
 #[test]
 fn the_install_view_ignores_unknown_steps() {
     let steps = steps::steps_for_game(GameKind::SA2);
-    let mut view = InstallView::new(&steps);
+    let game = Game::new(GameKind::SA2, "/not-used".into());
+    let mut view = InstallView::new(&steps, GameRoot::open(&game).expect("Sonic game"));
     view.set_pending_note(0, Some("Ignored".to_owned()));
     view.show_error(0, "Ignored");
     assert!(view.tasks.iter().all(|task| task.pending_note.is_none()));
@@ -1813,4 +1831,392 @@ fn page_buttons_keep_their_ids_while_the_picture_loads() {
             .is_none()
     );
     assert_eq!(harness.get_by_label("‹").accesskit_node().id(), loading);
+}
+
+#[test]
+fn shadow_setup_has_no_sonic_steps_and_opens_the_manager_by_shortcut() -> anyhow::Result<()> {
+    let dir = game_dir(&["quiet-steam"]);
+    let mut setup = flow(GameKind::Shadow, dir.path(), work());
+    setup.resolution = Some((1280, 800));
+    let mut harness = harness(setup);
+    harness.get_by_label("SA Mod Manager");
+    harness.get_by_label(crate::steam::shadow::setup_message());
+    assert_eq!(
+        harness.state_mut().flow.pad_next_label(),
+        Some("Check Again")
+    );
+    std::fs::write(dir.path().join("proton-ready"), "")?;
+    act(&mut harness, |flow| flow.handle_pad(PadButton::Start));
+    assert_eq!(step_id(harness.state()), StepId::SelectMods);
+    assert_eq!(harness.state().flow.matching_preset(), Some(0));
+    assert_eq!(harness.state_mut().flow.pad_next_label(), Some("Install"));
+    let mods = harness.state().flow.selected_downloads();
+    assert_eq!(mods.len(), 4);
+    assert!(matches!(
+        mods[3].source,
+        common::ModSource::GameBananaVariant { tag: "16x10", .. }
+    ));
+    harness.get_by_label("Choosing a mod turns off any conflicting mods.");
+    act(&mut harness, |flow| flow.set_mod_selected(1, true));
+    assert_eq!(harness.state().flow.selected_mods, [3, 4, 5, 1]);
+    act(&mut harness, |flow| flow.set_mod_selected(0, true));
+    assert_eq!(harness.state().flow.selected_mods, [3, 4, 5, 0]);
+    press(&mut harness, "Preset");
+    press(&mut harness, "Original Enhanced");
+    assert_eq!(harness.state().flow.matching_preset(), Some(1));
+    act(&mut harness, |flow| flow.handle_pad(PadButton::Start));
+    run_until(&mut harness, "finish Shadow", |state| {
+        step_id(state) == StepId::Complete
+    });
+    harness.get_by_label(crate::steam::shadow::finish_message());
+    let cover = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clip| match &clip.shape {
+            egui::Shape::Rect(rect) if rect.brush.is_some() && rect.rect.width() > 370.0 => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .expect("full-size cover on the finish screen");
+    assert!((cover.width() - 380.0).abs() <= 1.0, "{cover:?}");
+    assert!((cover.height() - 178.0).abs() <= 1.0, "{cover:?}");
+    assert_eq!(
+        harness.state().flow.pad_action_label(),
+        Some("Open Manager")
+    );
+    let installed = std::fs::read_to_string(dir.path().join("installed.txt"))?;
+    assert!(installed.starts_with("UI Fixes,Model Fixes,SFX Overhaul,High(er) Res Textures,Remastered Flashbacks,A Rank Stars Fix\n1280x800"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("prefetched"))?, "6");
+    let id = crate::steam::shadow::launch_id(dir.path())?;
+    press(&mut harness, "Open Manager");
+    assert!(
+        harness
+            .state()
+            .events
+            .contains(&SetupEvent::OpenUri(format!("steam://rungameid/{id}")))
+    );
+    assert!(
+        !harness
+            .state()
+            .events
+            .iter()
+            .any(|event| matches!(event, SetupEvent::SaveLanguages(..)))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shadow_manager_path_that_steam_cannot_quote_never_opens_another_game() {
+    let mut setup = flow(GameKind::Shadow, Path::new("/tmp/game$invalid"), work());
+    setup.skip_to_the_last_step();
+    setup.play_in_steam();
+    assert!(setup.error.expect("path error").contains("quote"));
+    assert!(setup.events.is_empty());
+}
+
+fn shows_status_icon(view: &Harness<'_, State>, icon: &str) -> bool {
+    view.output()
+        .shapes
+        .iter()
+        .any(|clip| matches!(&clip.shape, egui::Shape::Text(text) if text.galley.text() == icon))
+}
+
+#[test]
+fn shadow_ready_screen_names_the_manager_and_continues_to_mods() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    view.get_by_label("SA Mod Manager");
+    view.get_by_label("Proton ready: true");
+    assert!(shows_status_icon(&view, "✔"));
+    assert!(view.query_by_label("Check Again").is_none());
+    press(&mut view, "Continue");
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+}
+
+#[test]
+fn controller_start_does_not_install_behind_an_open_preset_picker() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    press(&mut view, "Continue");
+    press(&mut view, "Preset");
+    assert!(view.state().flow.has_dialog());
+    act(&mut view, |flow| flow.handle_pad(PadButton::Start));
+    act(&mut view, SetupFlow::on_next);
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    assert!(!view.state().flow.busy());
+    press(&mut view, "Original Enhanced");
+    assert_eq!(view.state().flow.matching_preset(), Some(1));
+}
+
+#[test]
+fn shadow_install_rechecks_the_directory_after_selecting_mods() -> anyhow::Result<()> {
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let game = dir.path().join("selected");
+    fs::create_dir(&game)?;
+    fs::write(game.join("proton-ready"), [])?;
+    let mut view = harness(flow(GameKind::Shadow, &game, work()));
+    press(&mut view, "Continue");
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    fs::rename(&game, dir.path().join("moved"))?;
+    fs::create_dir(&game)?;
+    fs::write(game.join("proton-ready"), [])?;
+    press(&mut view, "Install");
+    let flow = &view.state().flow;
+    assert!(
+        flow.error
+            .as_deref()
+            .is_some_and(|message| message.contains("no longer available"))
+    );
+    assert!(flow.install.is_none());
+    assert!(!flow.busy());
+    Ok(())
+}
+
+#[test]
+fn shadow_work_step_shows_the_folder_error_before_the_install_view_exists() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("game");
+    std::fs::create_dir(&path)?;
+    let mut setup = flow(GameKind::Shadow, &path, work());
+    std::fs::rename(&path, dir.path().join("moved"))?;
+    setup.current = setup.steps.len() - 2;
+    setup.enter_step();
+    assert!(!setup.busy());
+    assert!(setup.install.is_none());
+    let mut view = harness(setup);
+    view.run_steps(3);
+    view.get_by_label("That installation is no longer available.");
+    view.get_by_label("Try Again");
+    act(&mut view, SetupFlow::on_back);
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    Ok(())
+}
+
+#[test]
+fn shadow_retry_cannot_write_to_a_replacement_game() -> anyhow::Result<()> {
+    use crate::setup::shadow_profile;
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let selected = dir.path().join("first/game");
+    let other = dir.path().join("second/game");
+    for path in [&selected, &other] {
+        fs::create_dir_all(path)?;
+    }
+    let mut service = work();
+    service.install_mods = |path, _, _, _, _, _, _| {
+        // The first network attempt fails. A parent changes during the wait.
+        let original = path.canonicalize()?;
+        let root = original.parent().and_then(Path::parent).expect("fixture");
+        fs::rename(root.join("first"), root.join("moved"))?;
+        std::os::unix::fs::symlink(root.join("second"), root.join("first"))?;
+        fs::write(path.join("installed.txt"), b"retried")?;
+        shadow_profile::apply(path, &[], &[])
+    };
+    let mut setup = flow(GameKind::Shadow, &selected, service);
+    let (tx, _rx) = async_channel::unbounded();
+    let root = GameRoot::open(&setup.game)?;
+    let job = setup.install_mods_job(
+        root,
+        &Arc::new(AtomicBool::new(false)),
+        tx,
+        &Arc::new(ProgressSamples::default()),
+    );
+    let result = job();
+    assert!(!other.join("installed.txt").exists());
+    assert!(!other.join("mods").exists());
+    let moved = dir.path().join("moved/game");
+    assert_eq!(fs::read(moved.join("installed.txt"))?, b"retried");
+    assert!(shadow_profile::is_managed(&moved));
+    assert!(
+        result
+            .expect_err("moved while installing")
+            .to_string()
+            .contains("no longer available")
+    );
+    Ok(())
+}
+
+#[test]
+fn shadow_rechecks_the_folder_between_steps_and_before_launch() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let folder = tmp.path().join("selected");
+    std::fs::create_dir(&folder)?;
+    let mut setup = flow(GameKind::Shadow, &folder, work());
+    // The job runs synchronously, without a UI thread to drain progress
+    // if a regression lets a download start.
+    let (tx, progress) = async_channel::unbounded();
+    let root = GameRoot::open(&setup.game)?;
+    let job = setup.install_mods_job(
+        root,
+        &Arc::new(AtomicBool::new(false)),
+        tx,
+        &Arc::new(ProgressSamples::default()),
+    );
+    std::fs::rename(&folder, tmp.path().join("moved"))?;
+    std::fs::create_dir(&folder)?;
+
+    assert!(setup.game.verify_location().is_err());
+    assert!(
+        job()
+            .expect_err("switched game")
+            .to_string()
+            .contains("no longer available")
+    );
+    assert!(progress.is_empty());
+    setup.current = setup.steps.len() - 2;
+    setup.enter_step();
+    assert!(setup.error.take().is_some());
+    assert!(!setup.busy());
+    assert!(setup.install.is_none());
+    // If a preceding worker still owns the original directory, a new step
+    // must also stop before starting another worker at a redirected path.
+    std::fs::remove_dir(&folder)?;
+    std::fs::rename(tmp.path().join("moved"), &folder)?;
+    setup.install = Some(InstallView::new(&setup.steps, GameRoot::open(&setup.game)?));
+    std::fs::rename(&folder, tmp.path().join("moved"))?;
+    setup.enter_step();
+    assert!(setup.error.take().is_some());
+    assert!(!setup.busy());
+    setup.current += 1;
+    setup.play_in_steam();
+    assert!(setup.error.is_some());
+    assert!(setup.events.is_empty());
+    assert_eq!(setup.next_label(), Some("Try Again"));
+    setup.on_next();
+    assert_eq!(setup.next_label(), Some("Done"));
+    setup.on_next();
+    assert!(matches!(setup.events.as_slice(), [SetupEvent::Exit]));
+    Ok(())
+}
+
+#[test]
+fn shadow_manual_folder_conflict_stops_before_the_first_install_step() -> anyhow::Result<()> {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    press(&mut view, "Continue");
+    std::fs::create_dir_all(dir.path().join("mods/reloaded"))?;
+    press(&mut view, "Install");
+    let flow = &view.state().flow;
+    assert!(
+        flow.error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("reloaded"))
+    );
+    assert!(!flow.busy());
+    assert!(!dir.path().join("prefetched").exists());
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    Ok(())
+}
+
+#[test]
+fn shadow_sandbox_prompts_for_the_exact_steam_grant_before_setup() -> anyhow::Result<()> {
+    use crate::test_env::set_var;
+    use std::fs;
+    let game = game_dir(&[]);
+    fs::write(game.path().join("ShadowRecomp"), b"\x7fELF")?;
+    let steam = game
+        .path()
+        .join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "stub")?;
+    fs::create_dir_all(steam.join("config"))?;
+    fs::create_dir_all(steam.join("userdata/42"))?;
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let mut tasks = work();
+    tasks.steam_config_status = common::steam_config_status_in;
+    let mut setup = flow(GameKind::Shadow, game.path(), tasks);
+    fs::create_dir_all(steam.join("logs"))?;
+    let log = fs::File::create(steam.join("logs/connection_log.txt"))?;
+    log.lock_shared()?;
+    setup.recheck_steam(steam);
+    assert_eq!(setup.pad_next_label(), Some("Check Again"));
+    let _lock = crate::test_env::lock();
+    let previous = std::env::var_os("PATH");
+    set_var("PATH", Some(game.path()));
+    drop(log);
+    setup.on_next();
+    assert_eq!(setup.step().map(|s| s.id), Some(StepId::SteamConfig));
+    // Two Start presses can be queued before another frame is rendered.
+    let label = setup.pad_next_label();
+    let message = setup.steam_status().message.clone();
+    setup.on_next();
+    assert_eq!(setup.step().map(|s| s.id), Some(StepId::SteamConfig));
+    let mut view = harness(setup);
+    let shows_warning = shows_status_icon(&view, "⚠");
+    press(&mut view, "Confirm Access");
+    set_var("PATH", previous);
+    assert!(shows_warning);
+    assert_eq!(label, Some("Confirm Access"));
+    assert!(message.contains("Flatseal"));
+    assert!(message.contains(&game.path().display().to_string()));
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
+    Ok(())
+}
+
+#[test]
+fn shadow_refreshes_the_download_estimate_without_pointer_or_controller_input() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut view = harness(flow(GameKind::Shadow, dir.path(), work()));
+    // A narrow window has no preview workers, so an image upload cannot
+    // schedule a repaint and hide a broken download notification.
+    view.set_size(egui::vec2(700.0, 800.0));
+    view.run_steps(2);
+    press(&mut view, "Continue");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let flow = &mut view.state_mut().flow;
+    flow.estimates = None;
+    flow.estimates_rx = Some(receiver);
+    view.run_steps(12);
+    view.get_by_label("Checking download size…");
+    let delay = view.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert_eq!(delay, Duration::from_millis(100));
+    assert!(!view.state().flow.busy());
+    sender
+        .send(Ok(vec![
+            ModDownloadEstimate {
+                size: Some(1_000_000),
+                installed: false
+            };
+            9
+        ]))
+        .expect("active receiver");
+    view.run_steps(12);
+    view.get_by_label("4 MB to download");
+    assert_eq!(
+        view.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+        std::time::Duration::MAX
+    );
+}
+
+#[test]
+fn shadow_estimates_check_the_installed_aspect_ratio_before_skipping_a_download()
+-> anyhow::Result<()> {
+    let game = game_dir(&["proton-ready"]);
+    let dir = game.path().join("mods/Remastered Flashbacks");
+    std::fs::create_dir_all(dir.join("Level/assets"))?;
+    std::fs::write(dir.join("Level/assets/old.TXD"), "deck")?;
+    std::fs::write(
+        dir.join("mod.ini"),
+        "Name=16x10 Remastered Flashbacks\nGameBananaItemId=747389",
+    )?;
+    for (resolution, expected) in [((1920, 1080), false), ((1280, 800), true)] {
+        let mut setup = flow(GameKind::Shadow, game.path(), work());
+        setup.resolution = Some(resolution);
+        setup.on_next();
+        let variant = setup
+            .estimates_rx
+            .take()
+            .expect("size request")
+            .recv_timeout(Duration::from_secs(5))??[5];
+        assert_eq!(variant.installed, expected);
+        assert_eq!(variant.size.is_none(), expected);
+    }
+    Ok(())
 }

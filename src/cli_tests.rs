@@ -5,7 +5,7 @@ use std::process::Command as ProcessCommand;
 use clap::Parser;
 
 use super::{
-    Cli, CliOutput, Command, DetectArgs, Prompt, SetupArgs, TerminalPrompt,
+    Cli, CliOutput, Command, DetectArgs, Prompt, SetupArgs, TerminalPrompt, confirm_steam_access,
     detect_games_with_saved_libraries, not_detected_error, parse_xrandr_resolution,
     persist_cli_language_selection, resolve_game_kind_rich, resolve_game_path_rich,
     resolve_mods_flag, resolve_setup_languages, resolve_setup_mods, resolve_setup_mods_rich,
@@ -89,6 +89,7 @@ fn empty_setup_args() -> SetupArgs {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -105,6 +106,7 @@ fn resolve_game_kind_rich_uses_game_flag() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -142,10 +144,7 @@ fn resolve_game_kind_rich_prompts_when_only_a_game_path_is_given() {
 fn resolve_game_kind_rich_uses_a_single_detected_game() {
     let args = empty_setup_args();
     let detected = DetectionResult {
-        games: vec![Game {
-            kind: GameKind::SADX,
-            path: PathBuf::from("/games/sadx"),
-        }],
+        games: vec![Game::new(GameKind::SADX, PathBuf::from("/games/sadx"))],
         inaccessible: vec![],
         ..Default::default()
     };
@@ -184,14 +183,8 @@ fn resolve_game_kind_rich_prompts_for_multiple_detected_games() {
     let args = empty_setup_args();
     let detected = DetectionResult {
         games: vec![
-            Game {
-                kind: GameKind::SADX,
-                path: PathBuf::from("/games/sadx"),
-            },
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2"),
-            },
+            Game::new(GameKind::SADX, PathBuf::from("/games/sadx")),
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2")),
         ],
         inaccessible: vec![],
         ..Default::default()
@@ -373,18 +366,9 @@ fn resolve_game_path_rich_handles_explicit_single_and_multiple_paths() {
 
     let detected = DetectionResult {
         games: vec![
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-one"),
-            },
-            Game {
-                kind: GameKind::SADX,
-                path: PathBuf::from("/games/sadx"),
-            },
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-two"),
-            },
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-one")),
+            Game::new(GameKind::SADX, PathBuf::from("/games/sadx")),
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-two")),
         ],
         inaccessible: vec![],
         ..Default::default()
@@ -503,6 +487,7 @@ fn resolve_setup_mods_rich_with_all_mods_flag() {
         mods: None,
         preset: None,
         all_mods: true,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -530,6 +515,7 @@ fn resolve_setup_mods_rich_hides_all_recommended_when_presets_exist() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -559,6 +545,7 @@ fn resolve_setup_mods_rich_rejects_empty_manual_selection() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -610,6 +597,7 @@ fn resolve_setup_languages_prompts_when_no_flags() {
             mods: None,
             preset: None,
             all_mods: false,
+            steam_access_confirmed: false,
             subtitle_language: None,
             voice_language: None,
             width: None,
@@ -640,6 +628,7 @@ fn resolve_setup_languages_skips_prompts_when_flags_set() {
             mods: None,
             preset: None,
             all_mods: false,
+            steam_access_confirmed: false,
             subtitle_language: Some("spanish".to_string()),
             voice_language: Some("english".to_string()),
             width: None,
@@ -798,6 +787,7 @@ fn setup_is_fully_specified_with_explicit_flags() {
         mods: Some("sa2-render-fix".to_string()),
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -850,6 +840,7 @@ fn setup_is_not_fully_specified_without_mod_choice() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -894,6 +885,7 @@ fn resolve_setup_mods_bails_without_mod_selection() {
         mods: None,
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -917,6 +909,7 @@ fn resolve_setup_mods_returns_all_recommended_mods() {
         mods: None,
         preset: None,
         all_mods: true,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -940,6 +933,7 @@ fn resolve_setup_mods_rejects_all_mods_with_preset() {
         mods: None,
         preset: Some("DX Enhanced".to_string()),
         all_mods: true,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -962,6 +956,7 @@ fn resolve_setup_mods_accepts_single_mods_flag() {
         mods: Some("sa2-render-fix,hd-gui-sa2-edition".to_string()),
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -983,6 +978,7 @@ fn resolve_setup_mods_accepts_preset_flag() {
         mods: None,
         preset: Some("DX Enhanced".to_string()),
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -1004,6 +1000,7 @@ fn resolve_game_kind_requires_game_flag_when_game_path_given() {
         mods: Some("sa2-render-fix".to_string()),
         preset: None,
         all_mods: false,
+        steam_access_confirmed: false,
         subtitle_language: None,
         voice_language: None,
         width: None,
@@ -2091,14 +2088,8 @@ fn setup_summary_surfaces_confirmation_errors() {
 fn rich_game_path_surfaces_installation_prompt_errors() {
     let detected = DetectionResult {
         games: vec![
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-one"),
-            },
-            Game {
-                kind: GameKind::SA2,
-                path: PathBuf::from("/games/sa2-two"),
-            },
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-one")),
+            Game::new(GameKind::SA2, PathBuf::from("/games/sa2-two")),
         ],
         inaccessible: vec![],
         ..Default::default()
@@ -2154,7 +2145,7 @@ fn game_flag_selects_the_game_without_detection() {
     args.game = Some("sa3".to_string());
     assert_eq!(
         super::resolve_game_kind(&args).unwrap_err().to_string(),
-        "Unknown game 'sa3'. Use 'sadx' or 'sa2'."
+        "Unknown game 'sa3'. Use 'sadx', 'sa2' or 'shadow'."
     );
 }
 
@@ -2314,4 +2305,353 @@ fn download_sizes_use_a_decimal_point_in_every_language() {
         let text = super::download_progress_text("", 1_572_864, Some(3_145_728));
         assert!(text.contains("1.5 / 3.0"), "{}: {text}", language.code);
     }
+}
+
+#[test]
+fn shadow_cli_uses_presets_or_a_compatible_custom_selection() -> anyhow::Result<()> {
+    use super::{
+        SetupSummary, confirm_setup_summary, game_kind_arg, parse_game_kind, pipeline,
+        setup_config, validate_game_path,
+    };
+    let kind = parse_game_kind(" SHADOW ")?;
+    assert_eq!(kind, GameKind::Shadow);
+    assert_eq!(game_kind_arg(kind), "shadow");
+    let mut args = empty_setup_args();
+    assert!(
+        resolve_setup_mods(&args, kind)
+            .err()
+            .expect("no mods")
+            .to_string()
+            .contains("--mods none")
+    );
+    args.all_mods = true;
+    assert!(
+        resolve_setup_mods(&args, kind)
+            .err()
+            .expect("conflict")
+            .to_string()
+            .contains("conflict")
+    );
+    args.all_mods = false;
+    args.mods = Some("None".into());
+    assert!(resolve_setup_mods(&args, kind)?.is_empty());
+    args.mods = None;
+    let prompt = MockPrompt {
+        select_result: 2,
+        multi_select_result: vec![],
+        confirm_result: true,
+    };
+    assert!(resolve_setup_mods_rich(&args, kind, &prompt)?.is_empty());
+    let languages = resolve_setup_languages(&args, kind, Some(&prompt))?;
+    assert_eq!(
+        languages,
+        setup_config::LanguageSelection::defaults_for(kind)
+    );
+    for (voice, subtitle) in [(true, false), (false, true)] {
+        args.voice_language = voice.then(|| "english".to_owned());
+        args.subtitle_language = subtitle.then(|| "english".to_owned());
+        assert!(resolve_setup_languages(&args, kind, None).is_err());
+    }
+    assert!(
+        not_detected_error(kind, &DetectionResult::default())
+            .to_string()
+            .contains("Flatpak data")
+    );
+    let tmp = tempfile::tempdir()?;
+    assert!(validate_game_path(kind, tmp.path()).is_err());
+    std::fs::write(tmp.path().join("ShadowRecomp"), b"\x7fELF")?;
+    validate_game_path(kind, tmp.path())?;
+    let selected = pipeline::resolve_selected_mods(kind, Some("Shadow Reloaded"), &[])?;
+    let mut bytes = Vec::new();
+    let mut out = CliOutput::new(&mut bytes, false);
+    let summary = SetupSummary {
+        game_kind: kind,
+        game_path: tmp.path(),
+        selected_mods: &selected,
+        width: 1280,
+        height: 800,
+        language_selection: languages,
+    };
+    confirm_setup_summary(&mut out, &summary, &prompt)?;
+    let text = String::from_utf8(bytes)?;
+    assert!(text.contains("Mods selected: 4"));
+    assert!(!text.contains("language"));
+    Ok(())
+}
+
+#[test]
+fn shadow_cli_rejects_conflicts_before_any_download() -> anyhow::Result<()> {
+    use super::run_setup;
+    let tmp = tempfile::tempdir()?;
+    std::fs::write(tmp.path().join("ShadowRecomp"), b"\x7fELF")?;
+    let mut args = empty_setup_args();
+    args.game = Some("shadow".into());
+    args.game_path = Some(tmp.path().to_owned());
+    args.mods = Some("shadow-reloaded,shadow-retranslated".into());
+    args.width = Some(1280);
+    args.height = Some(800);
+    let mut bytes = Vec::new();
+    let err =
+        run_setup(args, &mut CliOutput::new(&mut bytes, false)).expect_err("conflicting files");
+    assert!(
+        err.to_string()
+            .contains("Shadow Reloaded and Shadow Retranslated")
+    );
+    assert!(!tmp.path().join(".adventure-mods").exists());
+    Ok(())
+}
+
+#[test]
+fn duplicate_shadow_targets_stop_before_steam_or_downloads() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    std::fs::write(tmp.path().join("ShadowRecomp"), b"\x7fELF")?;
+    let mut args = empty_setup_args();
+    args.game = Some("shadow".into());
+    args.game_path = Some(tmp.path().to_owned());
+    args.width = Some(1280);
+    args.height = Some(800);
+    args.mods = Some("ui-fixes,UI-FIXES".into());
+    let mut bytes = Vec::new();
+    let error =
+        super::run_setup(args, &mut CliOutput::new(&mut bytes, false)).expect_err("duplicate");
+    assert!(
+        error.to_string().contains("Duplicate mod install target"),
+        "{error}"
+    );
+    assert!(!tmp.path().join(".adventure-mods").exists());
+    Ok(())
+}
+
+#[test]
+fn shadow_cli_normalizes_aliases_in_both_setup_modes() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("Shadow");
+    let alias = tmp.path().join("alias");
+    std::fs::create_dir(&path)?;
+    std::fs::write(path.join("ShadowRecomp"), b"\x7fELF")?;
+    std::os::unix::fs::symlink(&path, &alias)?;
+    let prompt = MockPrompt {
+        select_result: 0,
+        multi_select_result: vec![],
+        confirm_result: true,
+    };
+    let mut args = empty_setup_args();
+    args.game_path = Some(alias);
+    let kind = GameKind::Shadow;
+    assert_eq!(super::resolve_game_path(&args, kind)?, path);
+    assert_eq!(
+        super::resolve_game_path_rich(&args, kind, None, &prompt)?,
+        path
+    );
+    Ok(())
+}
+
+/// Keep the CLI orchestration test fast. The manager and .NET are already in the
+/// selected client. A failed update check must leave them usable offline.
+#[test]
+fn shadow_cli_uses_its_own_prefix_and_reports_each_step_offline() -> anyhow::Result<()> {
+    use crate::external::test_http::{Reply, serve};
+    use crate::steam::shadow;
+    use crate::test_env::set_var;
+    use std::fs;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    with_test_settings(|settings| {
+        let tmp = tempfile::tempdir()?;
+        let game = tmp.path().join("Games/ShadowRecomp");
+        let steam = tmp.path().join("Steam client");
+        let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+        fs::create_dir_all(&bin)?;
+        fs::write(bin.join("wine64"), "stub")?;
+        fs::create_dir_all(steam.join("config"))?;
+        fs::write(
+            steam.join("config/config.vdf"),
+            r#""InstallConfigStore" {}"#,
+        )?;
+        fs::create_dir_all(steam.join("userdata/72"))?;
+        let manager = game.join(".adventure-mods/manager");
+        fs::create_dir_all(&manager)?;
+        fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+        fs::write(manager.join("SAModManager.exe"), "installed manager")?;
+        let (url, log) = serve(|_| Reply::ok("").status("404 Not Found"));
+        fs::write(
+            manager.join(".adventure-mods-manager-source"),
+            format!("url={url}/manager\n"),
+        )?;
+        let roots = std::slice::from_ref(&steam);
+        shadow::register(&game, shadow::check_setup(&game, roots)?)?;
+        let id = shadow::launch_id(&game)? >> 32;
+        let prefix = steam.join(format!("steamapps/compatdata/{id}/pfx"));
+        for major in [8, 10] {
+            crate::external::runtime_installer::write_test_frameworks(
+                &prefix.join("drive_c/Program Files/dotnet"),
+                &format!("{major}.0.1"),
+            )?;
+        }
+        let originals = [
+            ("HOME", tmp.path().to_path_buf()),
+            (
+                "ADVENTURE_MODS_URL_SA_MOD_MANAGER",
+                format!("{url}/manager").into(),
+            ),
+            (
+                "ADVENTURE_MODS_URL_DOTNET_RELEASES_8",
+                format!("{url}/8").into(),
+            ),
+            (
+                "ADVENTURE_MODS_URL_DOTNET_RELEASES_10",
+                format!("{url}/10").into(),
+            ),
+        ]
+        .map(|(key, value)| {
+            let old = std::env::var_os(key);
+            set_var(key, Some(value));
+            (key, old)
+        });
+        let setup = || -> anyhow::Result<()> {
+            let root = steam.to_str().expect("path");
+            let run = |args: &[&str]| -> anyhow::Result<String> {
+                let mut output = Vec::new();
+                let cli = Cli::try_parse_from(
+                    std::iter::once("adventure-mods").chain(args.iter().copied()),
+                )?;
+                run_with_io(cli, false, &mut output)?;
+                Ok(String::from_utf8(output)?)
+            };
+            let found = run(&["detect", "--steam-library", root])?;
+            assert!(
+                found.contains("Shadow Recompiled: ~/Games/ShadowRecomp"),
+                "{found}"
+            );
+            assert!(found.contains("Keep Steam closed during setup"), "{found}");
+            let text = run(&[
+                "setup",
+                "--game",
+                "shadow",
+                "--mods",
+                "none",
+                "--steam-library",
+                root,
+                "--width",
+                "1280",
+                "--height",
+                "800",
+            ])?;
+            for message in [
+                "Step 1/3: Install .NET Runtime",
+                "Step 2/3: Install SA Mod Manager",
+                "Step 3/3: Install Mods",
+                "Open SA Mod Manager in Steam",
+                "Setup complete!",
+            ] {
+                assert!(text.contains(message), "{text}");
+            }
+            assert!(
+                fs::read_to_string(manager.join("SAManager/Manager.json"))?
+                    .contains("Shadow Recompiled")
+            );
+            assert_eq!(
+                fs::read(manager.join("SAModManager.exe"))?,
+                b"installed manager"
+            );
+            assert!(crate::setup::shadow_profile::is_managed(&game));
+            let restored = run(&["restore", "--game", "shadow"])?;
+            assert!(restored.contains("Restore complete!"), "{restored}");
+            assert!(!restored.contains("steam://validate"));
+            assert!(!crate::setup::shadow_profile::is_managed(&game));
+            assert_eq!(fs::read(game.join("ShadowRecomp"))?, b"\x7fELF");
+            assert_eq!(*settings, Settings::load().expect("settings"));
+            let requests = log.lock().expect("HTTP requests");
+            for expected in ["GET /8", "GET /10", "HEAD /manager"] {
+                assert!(requests.iter().any(|line| line == expected), "{requests:?}");
+            }
+            Ok(())
+        };
+        let result = setup();
+        for (key, old) in originals {
+            set_var(key, old);
+        }
+        result
+    })
+}
+
+#[test]
+fn shadow_cli_requires_permission_confirmation_when_flatpak_is_unavailable() -> anyhow::Result<()> {
+    assert!(
+        confirm_steam_access(false, None)
+            .expect_err("no grant")
+            .to_string()
+            .contains("--steam-access-confirmed")
+    );
+    confirm_steam_access(true, None)?;
+    let mut prompt = MockPrompt {
+        select_result: 0,
+        multi_select_result: Vec::new(),
+        confirm_result: false,
+    };
+    assert!(confirm_steam_access(false, Some(&prompt)).is_err());
+    prompt.confirm_result = true;
+    confirm_steam_access(false, Some(&prompt))?;
+    let command = Cli::try_parse_from([
+        "adventure-mods",
+        "setup",
+        "--game",
+        "shadow",
+        "--steam-access-confirmed",
+    ])?;
+    assert!(matches!(
+        command.command,
+        Some(Command::Setup(SetupArgs {
+            steam_access_confirmed: true,
+            ..
+        }))
+    ));
+    Ok(())
+}
+
+#[test]
+fn shadow_in_a_sandbox_prompts_before_installing_to_flatpak_steam() -> anyhow::Result<()> {
+    use crate::test_env::set_var;
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path().join("My Shadow");
+    let steam = tmp
+        .path()
+        .join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+    fs::create_dir_all(&game)?;
+    fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    let bin = steam.join("steamapps/common/Proton 10.0/files/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("wine64"), "stub")?;
+    fs::create_dir_all(steam.join("config"))?;
+    fs::create_dir_all(steam.join("userdata/42"))?;
+    fs::write(
+        steam.join("config/config.vdf"),
+        r#""InstallConfigStore" {}"#,
+    )?;
+    let mut args = empty_setup_args();
+    args.game = Some("shadow".into());
+    args.game_path = Some(game.clone());
+    args.width = Some(1280);
+    args.height = Some(800);
+    args.mods = Some("none".into());
+    args.detect.steam_libraries = vec![steam.clone()];
+    let mut bytes = Vec::new();
+    let _lock = crate::test_env::lock();
+    let previous = std::env::var_os("PATH");
+    set_var("PATH", Some(tmp.path()));
+    let result = super::run_setup(args, &mut CliOutput::new(&mut bytes, false));
+    set_var("PATH", previous);
+    let error = result.expect_err("no confirmed access");
+    assert!(
+        error.to_string().contains("--steam-access-confirmed"),
+        "{error:#}"
+    );
+    let text = String::from_utf8(bytes)?;
+    assert!(
+        text.contains("Flatseal") && text.contains(&game.display().to_string()),
+        "{text}"
+    );
+    assert!(!game.join(".adventure-mods").exists());
+    assert!(!steam.join("steamapps/compatdata").exists());
+    Ok(())
 }

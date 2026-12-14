@@ -19,13 +19,16 @@ const MAX_WORKERS: usize = 4;
 /// burst of them would stutter the frame on slower GPUs.
 const MAX_UPLOADS_PER_FRAME: usize = 2;
 
-/// Resource path of a game's Steam header image.
+/// Resource path of a game's cover.
 pub fn cover_resource(kind: GameKind) -> &'static str {
     match kind {
         GameKind::SADX => "/io/github/astrovm/AdventureMods/resources/covers/sadx.jpg",
         GameKind::SA2 => "/io/github/astrovm/AdventureMods/resources/covers/sa2.jpg",
+        GameKind::Shadow => "/io/github/astrovm/AdventureMods/resources/covers/shadow.jpg",
     }
 }
+
+pub const SHADOW_LOGO: &str = "/io/github/astrovm/AdventureMods/resources/covers/shadow-logo.png";
 
 /// Resource path of the app icon.
 pub const APP_ICON: &str = "/io/github/astrovm/AdventureMods/resources/images/app-icon.png";
@@ -268,7 +271,11 @@ impl ImageCache {
         }
         let slot = match result {
             Ok(image) => {
-                Slot::Ready(ctx.load_texture(resource, image, egui::TextureOptions::LINEAR))
+                // The cover strip shrinks far below the source resolution.
+                // Mipmaps keep the edges of the lettering smooth at every scale.
+                let options = egui::TextureOptions::LINEAR
+                    .with_mipmap_mode(is_cover(resource).then_some(egui::TextureFilter::Linear));
+                Slot::Ready(ctx.load_texture(resource, image, options))
             }
             Err(err) => {
                 tracing::warn!("Failed to load image {resource}: {err}");
@@ -370,7 +377,7 @@ mod tests {
 
     #[test]
     fn every_catalog_picture_and_cover_is_bundled() {
-        for kind in [GameKind::SADX, GameKind::SA2] {
+        for kind in GameKind::ALL {
             assert!(asset(cover_resource(kind)).is_some());
             for mod_entry in crate::setup::common::recommended_mods_for_game(kind) {
                 for picture in mod_entry.pictures {

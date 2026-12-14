@@ -47,7 +47,8 @@ fn seed_sa2_all_mod_routes(
         add_fake_mod_archive(extract_root, &key, mod_entry.dir_name, mod_entry.name);
 
         match mod_entry.source {
-            ModSource::GameBananaItem { item_id, .. } => {
+            ModSource::GameBananaItem { item_id, .. }
+            | ModSource::GameBananaVariant { item_id, .. } => {
                 let file_path = leak_str(format!("/files/{key}.7z"));
                 let body = leak_str(key.clone());
                 routes.insert(
@@ -96,7 +97,8 @@ fn seed_sadx_preset_routes(
         add_fake_mod_archive(extract_root, &key, mod_entry.dir_name, mod_entry.name);
 
         match mod_entry.source {
-            ModSource::GameBananaItem { item_id, .. } => {
+            ModSource::GameBananaItem { item_id, .. }
+            | ModSource::GameBananaVariant { item_id, .. } => {
                 let file_path = leak_str(format!("/files/{key}.7z"));
                 let body = leak_str(key.clone());
                 routes.insert(

@@ -1,10 +1,12 @@
 //! The setup flow for one game: every choice first, then all the work on one
 //! install screen, then a finish screen.
 
-use std::path::Path;
+use crate::setup::GameRoot;
+use crate::steam::shadow;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Instant;
 
 use egui::{RichText, Ui, Vec2};
@@ -27,6 +29,7 @@ use crate::external::download::ProgressFn;
 use crate::setup::common::{self, ModEntry, SteamConfigStatus};
 use crate::setup::config::{LanguageSelection, ModChoice, SubtitleLanguage, VoiceLanguage};
 use crate::setup::pipeline::{self, InstallProgress, PrefetchEvent};
+use crate::setup::shadow_catalog;
 use crate::setup::steps::{self, SetupStep, StepId, StepKind};
 use crate::steam::game::{Game, GameKind};
 use crate::{i18n, tr, trf};
@@ -48,30 +51,33 @@ pub type InstallModsFn = fn(
     &mut dyn FnMut(InstallProgress<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<()>;
 
+type InstallManagerFn =
+    fn(&Path, GameKind, Option<ProgressFn>, Option<&shadow::Client>) -> anyhow::Result<()>;
+
 /// The work behind each step. Tests swap in fakes so nothing touches the
 /// network or a real Proton prefix.
 #[derive(Clone, Copy)]
 pub struct SetupWork {
-    pub install_runtimes: fn(&Path, u32) -> anyhow::Result<()>,
+    pub(crate) install_runtimes: fn(&Path, GameKind, Option<&shadow::Client>) -> anyhow::Result<()>,
     pub convert_steam: fn(&Path, Option<ProgressFn>) -> anyhow::Result<()>,
-    pub install_mod_manager: fn(&Path, GameKind, Option<ProgressFn>) -> anyhow::Result<()>,
+    pub(crate) install_mod_manager: InstallManagerFn,
     pub install_mods: InstallModsFn,
     pub download_size_of: Option<DownloadSizeFn>,
     pub prefetch_archives: Option<PrefetchFn>,
-    pub steam_config_status: fn(&Game) -> SteamConfigStatus,
+    pub steam_config_status: fn(&Game, &[PathBuf]) -> SteamConfigStatus,
     pub is_step_complete: fn(StepId, &Game) -> bool,
 }
 
 impl SetupWork {
     pub fn real() -> Self {
         Self {
-            install_runtimes: crate::external::runtime_installer::install_runtimes,
+            install_runtimes: crate::external::runtime_installer::install_for_game_in,
             convert_steam: crate::setup::sadx::convert_steam_to_2004,
-            install_mod_manager: common::install_mod_manager,
+            install_mod_manager: common::install_mod_manager_in,
             install_mods: install_mods_with_pipeline,
             download_size_of: Some(remote_mod_download_size),
             prefetch_archives: Some(pipeline::prefetch_mod_archives),
-            steam_config_status: common::steam_config_status,
+            steam_config_status: common::steam_config_status_in,
             is_step_complete: common::is_step_complete,
         }
     }
@@ -97,6 +103,8 @@ pub enum SetupEvent {
     /// Leave setup for the game list.
     Exit,
     OpenUri(String),
+    OpenManager(PathBuf, u64, Arc<OnceLock<String>>),
+    ChooseSteamFolder,
     SaveLanguages(GameKind, LanguageSelection),
     SaveMods(GameKind, ModChoice),
 }
@@ -133,6 +141,7 @@ impl InstallTask {
 /// The install screen: a checklist of every work step, the current step's
 /// progress, and the error if one failed.
 struct InstallView {
+    root: GameRoot,
     tasks: Vec<InstallTask>,
     show_progress: bool,
     progress: ProgressState,
@@ -140,7 +149,7 @@ struct InstallView {
 }
 
 impl InstallView {
-    fn new(all_steps: &[SetupStep]) -> Self {
+    fn new(all_steps: &[SetupStep], root: GameRoot) -> Self {
         let tasks = all_steps
             .iter()
             .enumerate()
@@ -154,6 +163,7 @@ impl InstallView {
             })
             .collect();
         Self {
+            root,
             tasks,
             show_progress: false,
             progress: ProgressState::default(),
@@ -213,6 +223,8 @@ struct RunningTask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Secondary {
     PlayInSteam,
+    OpenManager,
+    ChooseSteamFolder,
     Cancel,
     Cancelling,
 }
@@ -221,6 +233,8 @@ impl Secondary {
     fn label(self) -> &'static str {
         match self {
             Self::PlayInSteam => tr!("Play in Steam"),
+            Self::OpenManager => tr!("Open Manager"),
+            Self::ChooseSteamFolder => tr!("Choose Steam Folder"),
             Self::Cancel => tr!("Cancel"),
             Self::Cancelling => tr!("Cancelling…"),
         }
@@ -260,6 +274,10 @@ pub struct SetupFlow {
     // Steam/Proton status for the current visit to the Steam step. Refreshed
     // whenever the user navigates or asks to check again.
     steam_status: Option<SteamConfigStatus>,
+    // A cached status can change between two input events in a single frame.
+    displayed_client: Option<shadow::Client>,
+    steam_folders: Vec<PathBuf>,
+    client: Option<shadow::Client>,
     estimates: Option<Vec<ModDownloadEstimate>>,
     estimates_rx: Option<Receiver<anyhow::Result<Vec<ModDownloadEstimate>>>>,
     preview: Preview,
@@ -267,6 +285,8 @@ pub struct SetupFlow {
     install: Option<InstallView>,
     task: Option<RunningTask>,
     prefetch: Option<Prefetch>,
+    /// Non-blocking folder and launcher errors belong to the current step.
+    pub(super) step_notice: Arc<OnceLock<String>>,
     error: Option<String>,
     cancelling: bool,
     picker: Option<(Picker, ChoiceDialog)>,
@@ -314,6 +334,9 @@ impl SetupFlow {
             selected_mods,
             languages,
             steam_status: None,
+            displayed_client: None,
+            steam_folders: Vec::new(),
+            client: None,
             estimates: None,
             estimates_rx: None,
             preview: Preview::default(),
@@ -321,6 +344,7 @@ impl SetupFlow {
             install: None,
             task: None,
             prefetch: None,
+            step_notice: Arc::default(),
             error: None,
             cancelling: false,
             picker: None,
@@ -348,7 +372,9 @@ impl SetupFlow {
 
     /// Whether a picker dialog is open, so B closes it instead of going back.
     pub fn has_dialog(&self) -> bool {
-        self.picker.is_some()
+        // A second input can arrive in the same frame, before the app
+        // has drained the request and opened the native folder chooser.
+        self.picker.is_some() || self.events.contains(&SetupEvent::ChooseSteamFolder)
     }
 
     fn step(&self) -> Option<&SetupStep> {
@@ -374,6 +400,7 @@ impl SetupFlow {
 
     /// Show the current step and start its work, if it has any.
     fn enter_step(&mut self) {
+        self.step_notice = Arc::default();
         self.error = None;
         self.cancelling = false;
         self.focus_primary = true;
@@ -397,8 +424,14 @@ impl SetupFlow {
         }
 
         if self.install.is_none() {
-            self.install = Some(InstallView::new(&self.steps));
-            self.start_prefetch();
+            let root = match GameRoot::open(&self.game) {
+                Ok(root) => root,
+                Err(err) => return self.show_error(&err.to_string()),
+            };
+            self.install = Some(InstallView::new(&self.steps, root.clone()));
+            self.start_prefetch(root);
+        } else if let Err(err) = self.game.verify_location() {
+            return self.show_error(&err.to_string());
         }
         let current = self.current;
         let install = self
@@ -406,18 +439,24 @@ impl SetupFlow {
             .as_mut()
             .expect("install view was just created");
         install.show_step(&self.steps, current);
-        self.start_task(step.id);
+        let root = install.root.clone();
+        self.start_task(step.id, root);
+    }
+
+    fn selected_downloads(&self) -> Vec<&'static ModEntry> {
+        let mods = common::recommended_mods_for_game(self.game.kind);
+        let (width, height) = resolution_or_fallback(self.resolution);
+        self.selected_mods
+            .iter()
+            .filter_map(|index| mods.get(*index))
+            .map(|entry| shadow_catalog::for_display(entry, width, height))
+            .collect()
     }
 
     /// Start downloading the selected mods now, so they arrive while the
     /// runtime, conversion and mod manager install.
-    fn start_prefetch(&mut self) {
-        let mods = common::recommended_mods_for_game(self.game.kind);
-        let selected: Vec<&'static ModEntry> = self
-            .selected_mods
-            .iter()
-            .filter_map(|index| mods.get(*index))
-            .collect();
+    fn start_prefetch(&mut self, root: GameRoot) {
+        let selected = self.selected_downloads();
         if selected.is_empty() {
             return;
         }
@@ -429,7 +468,6 @@ impl SetupFlow {
         let progress = Arc::new(PrefetchProgress::new(selected.len()));
         let worker_cancel = cancel.clone();
         let worker_progress = progress.clone();
-        let game_path = self.game.path.clone();
         std::thread::spawn(move || {
             // Never two writers for one archive: let a cancelled run stop first.
             if let Some(previous) = previous {
@@ -439,7 +477,7 @@ impl SetupFlow {
                 let report = |name: &'static str, event: PrefetchEvent| {
                     worker_progress.record(name, event, Instant::now());
                 };
-                prefetch_archives(&game_path, &selected, &worker_cancel, &report);
+                prefetch_archives(root.path(), &selected, &worker_cancel, &report);
             }
             drop(done_tx);
         });
@@ -484,30 +522,33 @@ impl SetupFlow {
         }
     }
 
-    fn start_task(&mut self, step_id: StepId) {
+    fn start_task(&mut self, step_id: StepId, root: GameRoot) {
         let cancel = Arc::new(AtomicBool::new(false));
         let (result_tx, result) = mpsc::channel();
         let (progress_tx, progress) = async_channel::bounded::<ProgressMsg>(32);
         let samples = Arc::new(ProgressSamples::default());
-        let game = self.game.clone();
+        let kind = self.game.kind;
         let work = self.work;
 
+        let client = self.client.clone();
         let job: Box<dyn FnOnce() -> anyhow::Result<()> + Send> = match step_id {
             StepId::Dotnet => {
-                Box::new(move || (work.install_runtimes)(&game.path, game.kind.app_id()))
+                Box::new(move || (work.install_runtimes)(root.path(), kind, client.as_ref()))
             }
             StepId::ConvertSteam => {
                 let progress = step_progress(progress_tx, samples.clone());
-                Box::new(move || (work.convert_steam)(&game.path, Some(progress)))
+                Box::new(move || (work.convert_steam)(root.path(), Some(progress)))
             }
             StepId::InstallModManager => {
                 let progress = step_progress(progress_tx, samples.clone());
-                Box::new(move || (work.install_mod_manager)(&game.path, game.kind, Some(progress)))
+                Box::new(move || {
+                    (work.install_mod_manager)(root.path(), kind, Some(progress), client.as_ref())
+                })
             }
             // Only work steps run, and this is the last one.
             other => {
                 debug_assert_eq!(other, StepId::DownloadMods);
-                self.install_mods_job(&cancel, progress_tx, &samples)
+                self.install_mods_job(root, &cancel, progress_tx, &samples)
             }
         };
 
@@ -526,6 +567,7 @@ impl SetupFlow {
     /// Wait for the background downloads, then install the chosen mods.
     fn install_mods_job(
         &mut self,
+        root: GameRoot,
         cancel: &Arc<AtomicBool>,
         progress_tx: async_channel::Sender<ProgressMsg>,
         samples: &Arc<ProgressSamples>,
@@ -541,12 +583,7 @@ impl SetupFlow {
                 text: tr!("Finishing downloads…").to_owned(),
             });
         }
-        let mods = common::recommended_mods_for_game(self.game.kind);
-        let selected: Vec<&'static ModEntry> = self
-            .selected_mods
-            .iter()
-            .filter_map(|index| mods.get(*index))
-            .collect();
+        let selected = self.selected_downloads();
         let (width, height) = resolution_or_fallback(self.resolution);
         let languages = self.languages;
         let game = self.game.clone();
@@ -561,9 +598,10 @@ impl SetupFlow {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }
+            game.verify_location()?;
             let total = selected.len();
             (work.install_mods)(
-                &game.path,
+                root.path(),
                 game.kind,
                 &selected,
                 width,
@@ -572,7 +610,8 @@ impl SetupFlow {
                 &mut |progress| {
                     apply_install_progress(progress, &cancel, &progress_tx, &samples, total)
                 },
-            )
+            )?;
+            game.verify_location()
         })
     }
 
@@ -609,7 +648,7 @@ impl SetupFlow {
         }
         match result {
             Ok(()) => self.advance_step(),
-            Err(err) => self.show_error(&format!("{err}")),
+            Err(err) => self.show_error(&format!("{err:#}")),
         }
     }
 
@@ -621,9 +660,10 @@ impl SetupFlow {
         let path = self.game.path.clone();
         let mods = common::recommended_mods_for_game(self.game.kind);
         let size_of = self.work.download_size_of;
+        let (width, height) = resolution_or_fallback(self.resolution);
         std::thread::spawn(move || {
             let estimates = std::panic::catch_unwind(|| {
-                estimate_mod_downloads(&path, mods, |mod_entry| {
+                estimate_mod_downloads(&path, mods, (width, height), |mod_entry| {
                     size_of.and_then(|size_of| size_of(mod_entry))
                 })
             });
@@ -657,19 +697,42 @@ impl SetupFlow {
             .unwrap_or(last.max(start))
     }
 
+    pub(super) fn steam_root(&self) -> Option<&Path> {
+        self.steam_folders.first().map(PathBuf::as_path)
+    }
+
+    pub(super) fn recheck_steam(&mut self, folder: PathBuf) {
+        self.step_notice = Arc::default();
+        self.steam_folders = vec![folder];
+        self.client = None;
+        self.steam_status = None;
+        self.displayed_client = None;
+        self.focus_primary = true;
+    }
+
+    pub(super) fn grant_proton_library(&mut self, root: PathBuf, library: PathBuf) {
+        self.recheck_steam(root);
+        self.steam_folders.push(library);
+    }
+
     fn steam_status(&mut self) -> &SteamConfigStatus {
         let work = self.work;
         let game = &self.game;
         self.steam_status
-            .get_or_insert_with(|| (work.steam_config_status)(game))
+            .get_or_insert_with(|| (work.steam_config_status)(game, &self.steam_folders))
     }
 
     pub fn on_next(&mut self) {
-        // Ignore presses while a step is running.
-        if self.busy() {
+        if self.busy() || self.has_dialog() {
             return;
         }
-        // Continue / Check Again should see what Steam looks like right now.
+        if !self.is_last_step()
+            && let Err(err) = self.game.verify_location()
+        {
+            return self.show_error(&err.to_string());
+        }
+        // Only Confirm Access can accept the exact grant the user saw.
+        let displayed = self.displayed_client.take();
         self.steam_status = None;
 
         if self.error.is_some() {
@@ -684,9 +747,22 @@ impl SetupFlow {
             self.exit();
             return;
         }
-        if step_id == StepId::SteamConfig && !self.steam_status().ready {
-            self.focus_primary = true;
-            return;
+        if step_id == StepId::SteamConfig {
+            let status = self.steam_status();
+            let needs_confirmation = status.client.as_ref().is_some_and(|client| {
+                client.access_prompt.is_some() && Some(client) != displayed.as_ref()
+            });
+            if !status.ready || needs_confirmation {
+                self.focus_primary = true;
+                return;
+            }
+            self.client = status.client.clone();
+        }
+        if step_id == StepId::SelectMods
+            && self.game.kind == GameKind::Shadow
+            && let Err(err) = common::check_shadow_mods(&self.game.path, &self.selected_downloads())
+        {
+            return self.show_error(&format!("{err:#}"));
         }
         if step_id == StepId::LanguageOptions {
             self.events
@@ -697,6 +773,7 @@ impl SetupFlow {
 
     pub fn on_back(&mut self) {
         self.steam_status = None;
+        self.displayed_client = None;
         if self.busy() || self.is_last_step() {
             return;
         }
@@ -765,10 +842,25 @@ impl SetupFlow {
     }
 
     fn play_in_steam(&mut self) {
-        self.events.push(SetupEvent::OpenUri(format!(
-            "steam://rungameid/{}",
-            self.game.kind.app_id()
-        )));
+        // Each attempt owns its feedback, even when validation stops the launch.
+        self.step_notice = Arc::default();
+        if let Err(err) = self.game.verify_location() {
+            return self.show_error(&err.to_string());
+        }
+        let game_id = match self.game.kind.app_id() {
+            Some(id) => u64::from(id),
+            None => match crate::steam::shadow::launch_id(&self.game.path) {
+                Ok(id) => id,
+                Err(err) => return self.show_error(&err.to_string()),
+            },
+        };
+        let event = match &self.client {
+            Some(client) => {
+                SetupEvent::OpenManager(client.root.clone(), game_id, self.step_notice.clone())
+            }
+            None => SetupEvent::OpenUri(format!("steam://rungameid/{game_id}")),
+        };
+        self.events.push(event);
     }
 
     fn secondary(&self) -> Option<Secondary> {
@@ -777,7 +869,13 @@ impl SetupFlow {
         }
         let step = self.step()?;
         if self.is_last_step() {
-            Some(Secondary::PlayInSteam)
+            Some(if self.game.kind == GameKind::Shadow {
+                Secondary::OpenManager
+            } else {
+                Secondary::PlayInSteam
+            })
+        } else if step.id == StepId::SteamConfig && self.game.kind == GameKind::Shadow {
+            Some(Secondary::ChooseSteamFolder)
         } else if step.id == StepId::DownloadMods && self.busy() {
             Some(if self.cancelling {
                 Secondary::Cancelling
@@ -803,7 +901,8 @@ impl SetupFlow {
 
     fn on_secondary(&mut self) {
         match self.secondary() {
-            Some(Secondary::PlayInSteam) => self.play_in_steam(),
+            Some(Secondary::PlayInSteam | Secondary::OpenManager) => self.play_in_steam(),
+            Some(Secondary::ChooseSteamFolder) => self.events.push(SetupEvent::ChooseSteamFolder),
             Some(Secondary::Cancel) => self.cancel_download(),
             Some(Secondary::Cancelling) | None => {}
         }
@@ -819,13 +918,20 @@ impl SetupFlow {
             StepKind::Auto | StepKind::Download => return None,
             _ if self.is_last_step() => tr!("Done"),
             StepKind::Info if step.id == StepId::SteamConfig => {
-                if self.steam_status().ready {
+                let status = self.steam_status();
+                if status
+                    .client
+                    .as_ref()
+                    .is_some_and(|c| c.access_prompt.is_some())
+                {
+                    tr!("Confirm Access")
+                } else if status.ready {
                     tr!("Continue")
                 } else {
                     tr!("Check Again")
                 }
             }
-            // The languages are the last question: the work comes next.
+            StepKind::ModSelection if self.game.kind == GameKind::Shadow => tr!("Install"),
             StepKind::Info => tr!("Install"),
             StepKind::ModSelection => tr!("Continue"),
         })
@@ -890,6 +996,9 @@ impl SetupFlow {
     }
 
     pub fn handle_pad(&mut self, button: PadButton) {
+        if self.has_dialog() {
+            return;
+        }
         match button {
             PadButton::Start => {
                 if self.next_label().is_some() {
@@ -977,6 +1086,11 @@ impl SetupFlow {
     fn set_mod_selected(&mut self, index: usize, selected: bool) {
         self.selected_mods.retain(|&other| other != index);
         if selected {
+            if self.game.kind == GameKind::Shadow {
+                let mods = shadow_catalog::RECOMMENDED_MODS;
+                self.selected_mods
+                    .retain(|&other| !shadow_catalog::conflicts(&mods[index], &mods[other]));
+            }
             self.selected_mods.push(index);
         }
         self.save_mods();
@@ -1036,7 +1150,7 @@ impl SetupFlow {
     pub fn show_body(&mut self, ui: &mut Ui, images: &mut ImageCache) {
         self.show_picker(ui.ctx());
 
-        if self.error.is_some() && !self.on_work_step() {
+        if self.error.is_some() && self.install.is_none() {
             let message = self.error.clone().unwrap_or_default();
             centered(ui, |ui| {
                 widgets::status_page(ui, "✖", Tone::Error, tr!("Something Went Wrong"), &message);
@@ -1052,13 +1166,23 @@ impl SetupFlow {
             StepKind::Info if step.id == StepId::SteamConfig => {
                 let description = &step.description;
                 let status = self.steam_status().clone();
+                self.displayed_client = status.client.clone();
                 let message = if status.message.is_empty() {
                     description.to_owned()
                 } else {
                     status.message
                 };
                 centered(ui, |ui| {
-                    if status.version_unknown {
+                    if self.game.kind == GameKind::Shadow {
+                        let (icon, tone) = if status.ready
+                            && status.client.is_none_or(|c| c.access_prompt.is_none())
+                        {
+                            ("✔", Tone::Success)
+                        } else {
+                            ("⚠", Tone::Warning)
+                        };
+                        widgets::status_page(ui, icon, tone, tr!("SA Mod Manager"), &message);
+                    } else if status.version_unknown {
                         widgets::status_page(
                             ui,
                             "⚠",
@@ -1252,7 +1376,18 @@ impl SetupFlow {
         centered(ui, |ui| {
             ui.set_max_width(560.0);
             if let Some(texture) = images.get(ui.ctx(), cover_resource(self.game.kind)) {
-                show_cover(ui, &texture);
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(380.0, 380.0 * 215.0 / 460.0),
+                    egui::Sense::hover(),
+                );
+                super::welcome::paint_cover(
+                    ui,
+                    rect,
+                    &texture,
+                    images,
+                    self.game.kind,
+                    egui::Color32::WHITE,
+                );
             }
             ui.label(
                 RichText::new(step.title)
@@ -1264,6 +1399,12 @@ impl SetupFlow {
     }
 
     fn show_mod_selection(&mut self, ui: &mut Ui, images: &mut ImageCache) {
+        // The estimate arrives on a worker channel. Keep polling while
+        // this screen is visible, even if the controller stays idle.
+        if self.estimates_rx.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let mods = common::recommended_mods_for_game(self.game.kind);
         let presets = common::presets_for_game(self.game.kind);
         let preset = self.matching_preset().map(|index| &presets[index]);
@@ -1289,6 +1430,9 @@ impl SetupFlow {
                     }
                     if let Some(preset) = preset {
                         widgets::caption(ui, i18n::translate(preset.description));
+                    }
+                    if self.game.kind == GameKind::Shadow {
+                        widgets::caption(ui, tr!("Choosing a mod turns off any conflicting mods."));
                     }
                 }
                 egui::ScrollArea::vertical()
@@ -1548,14 +1692,6 @@ fn step_progress(
 
 /// The game's cover on the finish screen. Sizing only, so mutation testing
 /// skips it (`.cargo/mutants.toml`).
-fn show_cover(ui: &mut Ui, texture: &egui::TextureHandle) {
-    ui.add(
-        egui::Image::new(texture)
-            .fit_to_exact_size(Vec2::new(380.0, 380.0 * 215.0 / 460.0))
-            .corner_radius(theme::CARD_RADIUS),
-    );
-}
-
 /// A spinner of `size` in the middle of `rect`. Painted only, so the widgets
 /// after it keep their ids while it comes and goes.
 fn spinner(ui: &Ui, rect: egui::Rect, size: f32) {

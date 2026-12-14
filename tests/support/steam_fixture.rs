@@ -244,12 +244,47 @@ pub fn create_sadx_fixture() -> SteamFixture {
 fn write_dotnet_zip_contents(root: &Path) {
     write_file(&root.join("dotnet.exe"), b"dotnet");
     for version in ["8.0.0", "10.0.0"] {
-        for dir in [
-            "host/fxr",
-            "shared/Microsoft.NETCore.App",
-            "shared/Microsoft.WindowsDesktop.App",
+        for (dir, file) in [
+            ("host/fxr", "hostfxr.dll"),
+            (
+                "shared/Microsoft.NETCore.App",
+                "Microsoft.NETCore.App.deps.json",
+            ),
+            (
+                "shared/Microsoft.NETCore.App",
+                "Microsoft.NETCore.App.runtimeconfig.json",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "Microsoft.WindowsDesktop.App.deps.json",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "Microsoft.WindowsDesktop.App.runtimeconfig.json",
+            ),
+            ("shared/Microsoft.NETCore.App", "hostpolicy.dll"),
+            ("shared/Microsoft.NETCore.App", "coreclr.dll"),
+            ("shared/Microsoft.NETCore.App", "System.Private.CoreLib.dll"),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "PresentationCore.dll",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "PresentationFramework.dll",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "System.Windows.Forms.dll",
+            ),
         ] {
-            std::fs::create_dir_all(root.join(dir).join(version)).unwrap();
+            let content: &[u8] = match file {
+                "Microsoft.NETCore.App.deps.json" => br#"{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Core":{"runtime":{"System.Private.CoreLib.dll":{}},"native":{"coreclr.dll":{},"hostpolicy.dll":{}}}}}}"#,
+                "Microsoft.WindowsDesktop.App.deps.json" => br#"{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Desktop":{"runtime":{"PresentationCore.dll":{},"PresentationFramework.dll":{},"System.Windows.Forms.dll":{}},"native":{}}}}}"#,
+                name if name.ends_with(".runtimeconfig.json") => br#"{"runtimeOptions":{"tfm":"net8.0"}}"#,
+                _ => b"test DLL",
+            };
+            write_file(&root.join(dir).join(version).join(file), content);
         }
     }
 }

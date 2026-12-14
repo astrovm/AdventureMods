@@ -95,14 +95,23 @@ impl StepKind {
 /// The GUI shows the consecutive Auto/Download steps as a single install
 /// screen, so their titles and descriptions are task names and statuses.
 pub fn steps_for_game(kind: GameKind) -> Vec<SetupStep> {
+    let native = kind == GameKind::Shadow;
     let mut steps = vec![
         SetupStep {
             id: StepId::SteamConfig,
-            title: tr!("Set Up Proton"),
-            description: trf!(
-                "In Steam, open {game}'s Properties → Compatibility and force Proton 10.0. Launch the game once, close it, then try again.",
-                game = kind.name()
-            ),
+            title: if native {
+                tr!("Steam Shortcut")
+            } else {
+                tr!("Set Up Proton")
+            },
+            description: if native {
+                crate::steam::shadow::setup_message().to_owned()
+            } else {
+                trf!(
+                    "In Steam, open {game}'s Properties → Compatibility and force Proton 10.0. Launch the game once, close it, then try again.",
+                    game = kind.name()
+                )
+            },
             kind: StepKind::Info,
         },
         SetupStep {
@@ -111,19 +120,21 @@ pub fn steps_for_game(kind: GameKind) -> Vec<SetupStep> {
             description: tr!("Pick a preset or choose mods one by one.").to_owned(),
             kind: StepKind::ModSelection,
         },
-        SetupStep {
+    ];
+    if !native {
+        steps.push(SetupStep {
             id: StepId::LanguageOptions,
             title: tr!("Languages"),
             description: tr!("Choose the languages for subtitles and voices.").to_owned(),
             kind: StepKind::Info,
-        },
-        SetupStep {
-            id: StepId::Dotnet,
-            title: tr!(".NET Runtimes"),
-            description: tr!("Versions 8 and 10, installed or updated").to_owned(),
-            kind: StepKind::Auto,
-        },
-    ];
+        });
+    }
+    steps.push(SetupStep {
+        id: StepId::Dotnet,
+        title: tr!(".NET Runtimes"),
+        description: tr!("Versions 8 and 10, installed or updated").to_owned(),
+        kind: StepKind::Auto,
+    });
 
     if kind == GameKind::SADX {
         steps.push(SetupStep {
@@ -137,7 +148,7 @@ pub fn steps_for_game(kind: GameKind) -> Vec<SetupStep> {
     steps.extend([
         SetupStep {
             id: StepId::InstallModManager,
-            title: tr!("Mod Manager and Loader"),
+            title: if native { tr!("SA Mod Manager") } else { tr!("Mod Manager and Loader") },
             description: tr!("Installed or updated to the latest release").to_owned(),
             kind: StepKind::Download,
         },
@@ -150,10 +161,12 @@ pub fn steps_for_game(kind: GameKind) -> Vec<SetupStep> {
         SetupStep {
             id: StepId::Complete,
             title: tr!("Ready to Play"),
-            description: trf!(
+            description: if native {
+                crate::steam::shadow::finish_message().to_owned()
+            } else { trf!(
                 "Start {game} from Steam. The mod manager opens first, so you can turn mods on or off before playing.",
                 game = kind.name()
-            ),
+            ) },
             kind: StepKind::Info,
         },
     ]);

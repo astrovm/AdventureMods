@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::steam::game::GameKind;
+use crate::steam::game::{Game, GameKind};
 use crate::{tr, trf};
 
 use super::common::{find_file_icase, sadx_data_dir};
@@ -45,6 +45,9 @@ pub fn clear_steam_repair(game_path: &Path) -> Result<()> {
 
 /// Whether setup has modified this game folder.
 pub fn is_modded(game_path: &Path, game_kind: GameKind) -> bool {
+    if game_kind == GameKind::Shadow {
+        return super::shadow_profile::is_managed(game_path);
+    }
     LAUNCH_EXECUTABLES
         .iter()
         .any(|exe| backup_path(&game_path.join(exe)).exists())
@@ -53,12 +56,28 @@ pub fn is_modded(game_path: &Path, game_kind: GameKind) -> bool {
         || is_converted_to_2004(game_path, game_kind)
 }
 
+/// Keep the restore bound to the selected folder even if a parent changes
+/// while the confirmation dialog is open or the worker is running.
+pub(crate) fn restore_confirmed(
+    game: &Game,
+    restore: fn(&Path, GameKind) -> Result<RestoreReport>,
+) -> Result<RestoreReport> {
+    let root = super::GameRoot::open(game)?;
+    restore(root.path(), game.kind)
+}
+
 /// Put back the original launcher and data DLL and remove the mod loader.
 ///
 /// Installed mods in `mods/` are kept so a later setup can reuse them; they do
 /// nothing without the loader.
 pub fn restore_original_game(game_path: &Path, game_kind: GameKind) -> Result<RestoreReport> {
     let mut report = RestoreReport::default();
+    if game_kind == GameKind::Shadow {
+        if super::shadow_profile::restore(game_path)? {
+            report.changes.push(tr!("Restored the previous Shadow mod selection. The manager and downloaded mods were kept.").to_owned());
+        }
+        return Ok(report);
+    }
 
     for exe in LAUNCH_EXECUTABLES {
         let exe_path = game_path.join(exe);
@@ -128,8 +147,10 @@ pub fn restore_original_game(game_path: &Path, game_kind: GameKind) -> Result<Re
 }
 
 /// `steam://` link that asks Steam to verify (and repair) the game's files.
-pub fn steam_verify_uri(game_kind: GameKind) -> String {
-    format!("steam://validate/{}", game_kind.app_id())
+pub fn steam_verify_uri(game_kind: GameKind) -> Option<String> {
+    game_kind
+        .app_id()
+        .map(|id| format!("steam://validate/{id}"))
 }
 
 /// The outcome of removing what setup added at `path`, naming it on failure.
@@ -153,6 +174,7 @@ fn data_dll_paths(game_path: &Path, game_kind: GameKind) -> Option<(PathBuf, Pat
             "CHRMODELS.dll",
             "CHRMODELS_orig.dll",
         ),
+        GameKind::Shadow => return None,
         GameKind::SA2 => (
             game_path.join("resource/gd_PC/DLL/Win32"),
             "Data_DLL.dll",
@@ -251,7 +273,11 @@ mod tests {
             restore_original_game(game, GameKind::SADX).unwrap(),
             RestoreReport::default()
         );
-        assert_eq!(steam_verify_uri(GameKind::SADX), "steam://validate/71250");
+        assert_eq!(
+            steam_verify_uri(GameKind::SADX).as_deref(),
+            Some("steam://validate/71250")
+        );
+        assert_eq!(steam_verify_uri(GameKind::Shadow), None);
     }
 
     #[test]
@@ -365,5 +391,35 @@ mod tests {
         let expected = format!("Failed to remove {}", gone.display());
         assert_eq!(file_err.to_string(), expected);
         assert_eq!(dir_err.to_string(), expected);
+    }
+
+    #[test]
+    fn shadow_restores_only_the_managed_profile_and_only_once() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let game = tmp.path();
+        let kind = GameKind::Shadow;
+        assert!(data_dll_paths(game, kind).is_none());
+        let user_files = [
+            "mods/.modloader/codes.txt",
+            "SAModManager.exe",
+            "Launcher.exe.bak",
+            "sonic.exe",
+        ];
+        for name in user_files {
+            write(&game.join(name), "unchanged");
+        }
+        assert!(!is_modded(game, kind));
+        assert!(restore_original_game(game, kind)?.changes.is_empty());
+        crate::setup::shadow_profile::apply(game, &["High-Res"], &["High-Res"])?;
+        assert!(is_modded(game, kind));
+        let result = restore_original_game(game, kind)?;
+        assert_eq!(result.changes.len(), 1);
+        assert!(!result.needs_steam_verify);
+        assert!(!is_modded(game, kind));
+        assert!(restore_original_game(game, kind)?.changes.is_empty());
+        for name in user_files {
+            assert_eq!(std::fs::read_to_string(game.join(name))?, "unchanged");
+        }
+        Ok(())
     }
 }

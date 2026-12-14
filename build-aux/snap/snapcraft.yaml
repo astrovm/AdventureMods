@@ -1,11 +1,10 @@
 name: adventure-mods
 title: Adventure Mods
-summary: Set up Sonic Adventure mods
+summary: Set up Sonic Adventure and Shadow Recompiled mods
 description: |
-  The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux.
-  Finds your Steam installs, downloads community mods, and handles mod
-  managers, runtimes, resolution, load order, and language settings so you
-  can play right away. Works with a mouse or a controller.
+  Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled
+  on Linux. Adventure Mods finds your games, downloads community mods and
+  sets up SA Mod Manager. Works with a mouse or a controller.
 adopt-info: adventure-mods
 license: MIT
 icon: data/io.github.astrovm.AdventureMods.svg

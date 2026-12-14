@@ -160,6 +160,9 @@ fn install_mods_and_generate_config(
     progress: &mut dyn FnMut(InstallProgress<'_>) -> Result<()>,
 ) -> Result<()> {
     reject_duplicate_install_targets(selected_mods)?;
+    if game_kind == GameKind::Shadow {
+        super::shadow_catalog::check_selection(selected_mods)?;
+    }
 
     let mod_total = selected_mods.len();
     if mod_total == 0 {
@@ -201,8 +204,7 @@ fn install_mods_and_generate_config(
                     let mod_entry = selected_mods[job_index];
                     let _ = tx.send(WorkerMessage::InstallingMod { job_index });
 
-                    let mut result = Ok(());
-                    for attempt in 1..=MAX_MOD_INSTALL_ATTEMPTS {
+                    let result = install_with_retries(&cancelled, || {
                         let mut download_progress = |downloaded: u64, total_bytes: Option<u64>| {
                             ensure_not_cancelled(&cancelled)?;
 
@@ -217,22 +219,12 @@ fn install_mods_and_generate_config(
                             ensure_not_cancelled(&cancelled)
                         };
 
-                        result = common::install_mod_with_progress(
+                        common::install_mod_with_progress(
                             game_path,
                             mod_entry,
                             Some(&mut download_progress),
-                        );
-                        match &result {
-                            Ok(()) => break,
-                            Err(_)
-                                if attempt == MAX_MOD_INSTALL_ATTEMPTS
-                                    || cancelled.load(Ordering::Relaxed) =>
-                            {
-                                break;
-                            }
-                            Err(_) => std::thread::sleep(RETRY_PAUSE),
-                        }
-                    }
+                        )
+                    });
 
                     match result {
                         Ok(()) => {
@@ -332,6 +324,29 @@ fn install_mods_and_generate_config(
     Ok(())
 }
 
+/// A save conflict needs the user's attention before another attempt.
+fn install_with_retries(
+    cancelled: &AtomicBool,
+    mut install: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    let mut result = Ok(());
+    for attempt in 1..=MAX_MOD_INSTALL_ATTEMPTS {
+        result = install();
+        match &result {
+            Ok(()) => break,
+            Err(error)
+                if error.is::<common::ModChanged>()
+                    || attempt == MAX_MOD_INSTALL_ATTEMPTS
+                    || cancelled.load(Ordering::Relaxed) =>
+            {
+                break;
+            }
+            Err(_) => std::thread::sleep(RETRY_PAUSE),
+        }
+    }
+    result
+}
+
 /// Stop a download once the install was cancelled.
 fn ensure_not_cancelled(cancelled: &AtomicBool) -> Result<()> {
     if cancelled.load(Ordering::Relaxed) {
@@ -340,7 +355,7 @@ fn ensure_not_cancelled(cancelled: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn reject_duplicate_install_targets(selected_mods: &[&ModEntry]) -> Result<()> {
+pub(crate) fn reject_duplicate_install_targets(selected_mods: &[&ModEntry]) -> Result<()> {
     let mut seen = HashSet::new();
 
     for mod_entry in selected_mods {

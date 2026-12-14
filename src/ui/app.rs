@@ -19,6 +19,7 @@ use crate::setup::config;
 use crate::setup::restore::{self, RestoreReport};
 use crate::steam::game::{Game, GameKind};
 use crate::steam::library::{DetectionResult, resolve_granted_steam_library};
+use crate::steam::shadow;
 use crate::{tr, trf};
 
 const TOAST_SECONDS: f64 = 4.0;
@@ -30,6 +31,7 @@ const ISSUES_URL: &str = "https://github.com/astrovm/AdventureMods/issues";
 #[derive(Clone)]
 pub struct Services {
     pub open_uri: UriOpener,
+    pub open_manager: fn(&Path, u64) -> std::io::Result<()>,
     pub pick_folder: FolderPicker,
     pub detect_games: fn(&[PathBuf]) -> DetectionResult,
     pub restore_game: fn(&Path, GameKind) -> anyhow::Result<RestoreReport>,
@@ -40,6 +42,7 @@ impl Services {
     pub fn real() -> Self {
         Self {
             open_uri: std::rc::Rc::new(super::launch_uri),
+            open_manager: super::launch_manager,
             pick_folder: std::rc::Rc::new(super::pick_library_folder),
             detect_games: crate::steam::library::detect_games_with_extra_libraries,
             restore_game: restore::restore_original_game,
@@ -116,7 +119,7 @@ impl WindowState {
 }
 
 enum Dialog {
-    ConfirmRestore(GameKind, PathBuf, MessageDialog),
+    ConfirmRestore(Game, MessageDialog),
     SteamVerify(GameKind, MessageDialog),
     About(MessageDialog),
 }
@@ -142,6 +145,13 @@ struct Scan {
     result: Receiver<anyhow::Result<DetectionResult>>,
 }
 
+#[derive(Clone)]
+enum FolderRequest {
+    Steam(PathBuf),
+    ShadowSteam,
+    Shadow,
+}
+
 pub struct AdventureModsApp {
     services: Services,
     settings: Option<Settings>,
@@ -154,7 +164,7 @@ pub struct AdventureModsApp {
     toasts: Vec<Toast>,
     dialog: Option<Dialog>,
     restoring: Option<(GameKind, Receiver<anyhow::Result<RestoreReport>>)>,
-    granting: Option<(PathBuf, Receiver<Option<PathBuf>>)>,
+    granting: Option<(FolderRequest, Receiver<Option<PathBuf>>)>,
     images: Option<ImageCache>,
     gamepad: Option<Gamepad>,
     pad_presses: Vec<PadButton>,
@@ -247,6 +257,19 @@ impl AdventureModsApp {
         self.status = Some((message.into(), is_error));
     }
 
+    fn visible_status(&self) -> Option<(&str, bool)> {
+        if let Some(message) = self
+            .setup
+            .as_ref()
+            .and_then(|setup| setup.step_notice.get())
+        {
+            return Some((message, true));
+        }
+        self.status
+            .as_ref()
+            .map(|(text, error)| (text.as_str(), *error))
+    }
+
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         let now = ctx.input(|input| input.time);
         self.toasts.push(Toast {
@@ -266,12 +289,86 @@ impl AdventureModsApp {
 
     fn request_library_access(&mut self, expected: PathBuf) {
         let answer = (self.services.pick_folder)(&expected);
-        self.granting = Some((expected, answer));
+        self.granting = Some((FolderRequest::Steam(expected), answer));
     }
 
-    fn folder_chosen(&mut self, expected: &Path, folder: Option<PathBuf>) {
+    /// A second grant can be for Proton on another disk. Keep the selected
+    /// Steam client and its account separate from that library.
+    fn proton_library(&self, folder: &Path) -> Option<(PathBuf, PathBuf)> {
+        let chosen = self
+            .setup
+            .as_ref()
+            .and_then(SetupFlow::steam_root)
+            .or_else(|| {
+                self.settings
+                    .as_ref()?
+                    .string(shadow::STEAM_FOLDER)
+                    .map(Path::new)
+            });
+        let roots = match chosen {
+            Some(root) => vec![root.to_path_buf()],
+            None => crate::steam::library::steam_roots(),
+        };
+        let mut clients = std::collections::BTreeMap::new();
+        for root in roots {
+            if shadow::is_client(&root)
+                && let Some(path) = crate::external::proton::granted_proton_library(&root, folder)
+            {
+                clients.insert(shadow::host_path(&root), (root, path));
+            }
+        }
+        if clients.len() == 1 {
+            clients.pop_first().map(|(_, pair)| pair)
+        } else {
+            None
+        }
+    }
+
+    fn folder_chosen(&mut self, request: &FolderRequest, folder: Option<PathBuf>) {
         let Some(folder) = folder else {
             tracing::info!("Library access dialog cancelled or failed");
+            return;
+        };
+        if let FolderRequest::ShadowSteam = request {
+            if !shadow::is_client(&folder) {
+                if let Some((root, library)) = self.proton_library(&folder)
+                    && let Some(setup) = &mut self.setup
+                {
+                    setup.grant_proton_library(root, library.clone());
+                    self.library_access_granted(library);
+                } else {
+                    let hint = tr!(
+                        "Choose the Steam folder that contains config and userdata, or its library with Proton 10.0."
+                    );
+                    if let Some(setup) = &self.setup {
+                        let _ = setup.step_notice.set(hint.to_owned());
+                    } else {
+                        self.show_status(hint, true);
+                    }
+                }
+                return;
+            }
+            if let Some(settings) = &mut self.settings {
+                settings.set(
+                    shadow::STEAM_FOLDER,
+                    Value::String(folder.display().to_string()),
+                );
+            }
+            if let Some(setup) = &mut self.setup {
+                setup.recheck_steam(folder.clone());
+            }
+            self.library_access_granted(folder);
+            return;
+        }
+        let FolderRequest::Steam(expected) = request else {
+            if !shadow::is_install(&folder) {
+                self.show_status(shadow::folder_hint(), true);
+                return;
+            }
+            let folder = crate::steam::library::try_canonicalize(&folder);
+            let game = self.welcome.choose_shadow_folder(folder.clone());
+            self.library_access_granted(folder);
+            self.open_setup(game);
             return;
         };
         let Some(resolved) = resolve_granted_steam_library(&folder, expected) else {
@@ -298,11 +395,12 @@ impl AdventureModsApp {
         self.library_access_granted(resolved);
     }
 
-    fn restore_game(&mut self, kind: GameKind, path: PathBuf) {
+    fn restore_game(&mut self, game: Game) {
+        let kind = game.kind;
         let restore = self.services.restore_game;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(|| restore(&path, kind));
+            let outcome = std::panic::catch_unwind(|| restore::restore_confirmed(&game, restore));
             let _ = tx.send(crate::blocking::flatten_spawn_result(outcome));
         });
         self.restoring = Some((kind, rx));
@@ -337,10 +435,13 @@ impl AdventureModsApp {
     }
 
     fn verify_in_steam(&self, kind: GameKind) {
-        (self.services.open_uri)(&restore::steam_verify_uri(kind));
+        if let Some(uri) = restore::steam_verify_uri(kind) {
+            (self.services.open_uri)(&uri);
+        }
     }
 
     fn open_setup(&mut self, game: Game) {
+        self.status = None;
         let languages = config::load_language_selection(self.settings.as_ref(), game.kind);
         let mods = config::load_mod_choice(self.settings.as_ref(), game.kind);
         self.setup = Some(SetupFlow::new(game, self.services.setup, languages, mods));
@@ -357,21 +458,60 @@ impl AdventureModsApp {
         match action {
             WelcomeAction::SetUp(game) => self.open_setup(game),
             WelcomeAction::GrantAccess(path) => self.request_library_access(path),
+            WelcomeAction::ChooseShadowFolder => {
+                let initial = crate::path_display::user_home().unwrap_or_default();
+                let answer = (self.services.pick_folder)(&initial);
+                self.granting = Some((FolderRequest::Shadow, answer));
+            }
+            WelcomeAction::GetShadow => (self.services.open_uri)(
+                "https://github.com/FoxWorkshop/ShadowRecomp/releases/latest",
+            ),
             WelcomeAction::VerifyInSteam(kind) => self.verify_in_steam(kind),
-            WelcomeAction::ConfirmRestore(kind, path) => {
-                self.dialog = Some(Dialog::ConfirmRestore(kind, path, restore_dialog(kind)));
+            WelcomeAction::ConfirmRestore(game) => {
+                let dialog = restore_dialog(game.kind);
+                self.dialog = Some(Dialog::ConfirmRestore(game, dialog));
             }
         }
     }
 
-    fn handle_setup_events(&mut self) {
+    fn handle_setup_events(&mut self, ctx: &egui::Context) {
         let Some(setup) = &mut self.setup else {
             return;
         };
         for event in setup.take_events() {
             match event {
-                SetupEvent::Exit => self.close_setup(),
+                SetupEvent::Exit => {
+                    self.close_setup();
+                    return;
+                }
+                SetupEvent::ChooseSteamFolder => {
+                    let initial = crate::steam::library::steam_roots()
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| {
+                            crate::path_display::user_home()
+                                .unwrap_or_default()
+                                .join(".local/share/Steam")
+                        });
+                    let answer = (self.services.pick_folder)(&initial);
+                    self.granting = Some((FolderRequest::ShadowSteam, answer));
+                }
                 SetupEvent::OpenUri(uri) => (self.services.open_uri)(&uri),
+                SetupEvent::OpenManager(root, id, failure) => {
+                    // Steam can keep the command alive for its entire session.
+                    let launch = self.services.open_manager;
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        if let Err(err) = launch(&root, id) {
+                            tracing::warn!("Could not open SA Mod Manager: {err}");
+                            let _ = failure.set(trf!(
+                                "Open SA Mod Manager from the Steam library at {path}.",
+                                path = shadow::host_path(&root).display()
+                            ));
+                            ctx.request_repaint();
+                        }
+                    });
+                }
                 SetupEvent::SaveLanguages(kind, languages) => {
                     config::save_language_selection(self.settings.as_mut(), kind, languages);
                 }
@@ -406,9 +546,14 @@ impl AdventureModsApp {
             self.folder_chosen(&expected, folder);
         }
         if let Some(setup) = &mut self.setup {
+            let screen = setup.screen_key();
             setup.poll();
+            if screen != setup.screen_key() {
+                // The previous frame's Cancel button can now say Open Manager.
+                self.pad_presses.clear();
+            }
         }
-        self.handle_setup_events();
+        self.handle_setup_events(ctx);
         let now = ctx.input(|input| input.time);
         self.toasts.retain(|toast| toast.until > now);
     }
@@ -421,6 +566,10 @@ impl AdventureModsApp {
             .as_ref()
             .map(Gamepad::presses)
             .unwrap_or_default();
+        // Drain the controller while the system file chooser owns input.
+        if self.granting.is_some() {
+            return;
+        }
         for press in presses {
             self.navigating = true;
             match press.key() {
@@ -473,11 +622,16 @@ impl AdventureModsApp {
 
     fn handle_pad_presses(&mut self) {
         for press in std::mem::take(&mut self.pad_presses) {
-            if self.dialog.is_some() {
+            if self.dialog.is_some() || self.granting.is_some() {
                 continue;
             }
             if let Some(setup) = &mut self.setup {
+                let screen = setup.screen_key();
                 setup.handle_pad(press);
+                // Queued presses belong to the screen the player saw.
+                if setup.screen_key() != screen {
+                    break;
+                }
             } else if press == PadButton::Refresh && !self.scanning() {
                 self.detect_games();
             }
@@ -552,6 +706,9 @@ impl AdventureModsApp {
         }
         theme::apply_ui(ui);
         self.poll(&ctx);
+        if self.granting.is_some() {
+            ui.disable();
+        }
         self.track_navigation(&ctx);
         self.handle_pad_presses();
         if ctx.input(|input| input.key_pressed(egui::Key::F11)) {
@@ -567,6 +724,7 @@ impl AdventureModsApp {
         // B on a controller, or Escape: go back, unless a dialog takes it.
         if ctx.input(|input| input.key_pressed(egui::Key::Escape))
             && self.dialog.is_none()
+            && self.granting.is_none()
             && let Some(setup) = &mut self.setup
             && !setup.has_dialog()
         {
@@ -577,7 +735,7 @@ impl AdventureModsApp {
         // The chosen game's art stays behind setup too.
         self.welcome.paint_backdrops(&ctx);
         self.show_header(ui);
-        if let Some((message, is_error)) = self.status.clone() {
+        if let Some((message, is_error)) = self.visible_status() {
             egui::Panel::top("status")
                 .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 8)))
                 .show_separator_line(false)
@@ -585,7 +743,7 @@ impl AdventureModsApp {
                     widgets::banner(
                         ui,
                         if is_error { Tone::Error } else { Tone::Accent },
-                        &message,
+                        message,
                     );
                 });
         }
@@ -596,7 +754,7 @@ impl AdventureModsApp {
 
         self.show_dialog(&ctx);
         self.show_toasts(&ctx);
-        self.handle_setup_events();
+        self.handle_setup_events(&ctx);
 
         let busy = self.scan.is_some()
             || self.restoring.is_some()
@@ -729,7 +887,7 @@ impl AdventureModsApp {
             return;
         };
         let answer = match &mut dialog {
-            Dialog::ConfirmRestore(_, _, message)
+            Dialog::ConfirmRestore(_, message)
             | Dialog::SteamVerify(_, message)
             | Dialog::About(message) => message.show(ctx),
         };
@@ -740,8 +898,8 @@ impl AdventureModsApp {
         };
         self.welcome.focus_first();
         match (dialog, answer) {
-            (Dialog::ConfirmRestore(kind, path, _), Answer::Button(1)) => {
-                self.restore_game(kind, path);
+            (Dialog::ConfirmRestore(game, _), Answer::Button(1)) => {
+                self.restore_game(game);
             }
             (Dialog::SteamVerify(kind, _), Answer::Button(1)) => self.verify_in_steam(kind),
             (Dialog::About(_), Answer::Button(0)) => (self.services.open_uri)(ISSUES_URL),
@@ -790,12 +948,16 @@ fn profile_badge(profile: &str) -> &'static str {
 fn restore_dialog(kind: GameKind) -> MessageDialog {
     MessageDialog::new(
         "restore",
-        trf!("Restore the original {game}?", game = kind.name()),
-        tr!(
+        if kind == GameKind::Shadow {
+            tr!("Restore the previous Shadow mod selection?").to_owned()
+        } else { trf!("Restore the original {game}?", game = kind.name()) },
+        if kind == GameKind::Shadow {
+            tr!("This restores the previous mod selection. Your downloaded mods and SA Mod Manager stay installed.")
+        } else { tr!(
             "This puts back the game's original launcher and removes the mod loader, \
              so Steam starts the unmodded game. Downloaded mods stay in the mods folder \
              and are reused if you set the game up again."
-        ),
+        ) },
     )
     .button(tr!("Cancel"), ButtonKind::Normal)
     .button(tr!("Restore"), ButtonKind::Destructive)
@@ -822,7 +984,9 @@ fn about_dialog() -> MessageDialog {
     MessageDialog::new(
         "about",
         format!("{} {}", crate::config::APP_NAME, env!("CARGO_PKG_VERSION")),
-        tr!("The easiest way to mod Sonic Adventure DX and Sonic Adventure 2 on Linux."),
+        tr!(
+            "Set up mods for Sonic Adventure DX, Sonic Adventure 2 and Shadow Recompiled on Linux."
+        ),
     )
     .footer(made_by())
     .button(tr!("Report an Issue"), ButtonKind::Normal)

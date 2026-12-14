@@ -144,7 +144,8 @@ fn sa2_setup_overlaps_mod_downloads() {
         ),
     ]);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
     pipeline::install_selected_mods_and_generate_config_with_progress(
         &fixture.game_path,
@@ -245,7 +246,8 @@ fn sa2_setup_completes_against_fake_steam_install() {
     assert_eq!(detection.games.len(), 1);
     assert_eq!(detection.games[0].kind, GameKind::SA2);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
     pipeline::install_selected_mods_and_generate_config_with_progress(
         &fixture.game_path,
@@ -370,7 +372,8 @@ fn sa2_setup_reports_progress_for_each_mod_and_config_generation() {
         ("ADVENTURE_MODS_7ZZ", fixture.fake_7zz.display().to_string()),
     ]);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
 
     let mut progress_events = Vec::new();
@@ -500,7 +503,8 @@ fn sa2_setup_can_rerun_on_existing_installation() {
         ("ADVENTURE_MODS_7ZZ", fixture.fake_7zz.display().to_string()),
     ]);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
     pipeline::install_selected_mods_and_generate_config_with_progress(
         &fixture.game_path,
@@ -515,7 +519,8 @@ fn sa2_setup_can_rerun_on_existing_installation() {
 
     std::fs::remove_file(fixture.game_path.join("mods/Test Flat/mod.ini")).unwrap();
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
     pipeline::install_selected_mods_and_generate_config_with_progress(
         &fixture.game_path,
@@ -612,7 +617,8 @@ fn sa2_setup_generates_config_for_successful_mods_even_when_another_mod_fails() 
         ("ADVENTURE_MODS_7ZZ", fixture.fake_7zz.display().to_string()),
     ]);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
 
     let mut saw_config = false;
@@ -716,7 +722,8 @@ fn sa2_setup_rejects_duplicate_install_targets_before_running() {
         ("ADVENTURE_MODS_7ZZ", fixture.fake_7zz.display().to_string()),
     ]);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
 
     let result = pipeline::install_selected_mods_and_generate_config_with_progress(
@@ -811,7 +818,8 @@ fn sa2_setup_stops_when_download_progress_callback_errors() {
         ("ADVENTURE_MODS_7ZZ", fixture.fake_7zz.display().to_string()),
     ]);
 
-    runtime_installer::install_runtimes(&fixture.game_path, GameKind::SA2.app_id()).unwrap();
+    runtime_installer::install_for_game(&fixture.game_path, GameKind::SA2)
+        .expect("install runtimes");
     common::install_mod_manager(&fixture.game_path, GameKind::SA2, None).unwrap();
 
     let result = pipeline::install_selected_mods_and_generate_config_with_progress(
