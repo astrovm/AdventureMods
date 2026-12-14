@@ -1954,6 +1954,67 @@ fn shadow_install_rechecks_the_directory_after_selecting_mods() -> anyhow::Resul
 }
 
 #[test]
+fn shadow_work_step_shows_the_folder_error_before_the_install_view_exists() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("game");
+    std::fs::create_dir(&path)?;
+    let mut setup = flow(GameKind::Shadow, &path, work());
+    std::fs::rename(&path, dir.path().join("moved"))?;
+    setup.current = setup.steps.len() - 2;
+    setup.enter_step();
+    assert!(!setup.busy());
+    assert!(setup.install.is_none());
+    let mut view = harness(setup);
+    view.run_steps(3);
+    view.get_by_label("That installation is no longer available.");
+    view.get_by_label("Try Again");
+    view.get_by_label("Back");
+    Ok(())
+}
+
+#[test]
+fn shadow_retry_cannot_write_to_a_replacement_game() -> anyhow::Result<()> {
+    use crate::setup::shadow_profile;
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let selected = dir.path().join("first/game");
+    let other = dir.path().join("second/game");
+    for path in [&selected, &other] {
+        fs::create_dir_all(path)?;
+    }
+    let mut service = work();
+    service.install_mods = |path, _, _, _, _, _, _| {
+        // The first network attempt fails. A parent changes during the wait.
+        let original = path.canonicalize()?;
+        let root = original.parent().and_then(Path::parent).expect("fixture");
+        fs::rename(root.join("first"), root.join("moved"))?;
+        std::os::unix::fs::symlink(root.join("second"), root.join("first"))?;
+        fs::write(path.join("installed.txt"), b"retried")?;
+        shadow_profile::apply(path, &[], &[])
+    };
+    let mut setup = flow(GameKind::Shadow, &selected, service);
+    let (tx, _rx) = async_channel::bounded(1);
+    let job = setup.install_mods_job(
+        &Arc::new(AtomicBool::new(false)),
+        tx,
+        &Arc::new(ProgressSamples::default()),
+    );
+    let result = job();
+    assert!(!other.join("installed.txt").exists());
+    assert!(!other.join("mods").exists());
+    let moved = dir.path().join("moved/game");
+    assert_eq!(fs::read(moved.join("installed.txt"))?, b"retried");
+    assert!(shadow_profile::is_managed(&moved));
+    assert!(
+        result
+            .expect_err("moved while installing")
+            .to_string()
+            .contains("no longer available")
+    );
+    Ok(())
+}
+
+#[test]
 fn shadow_rechecks_the_folder_between_steps_and_before_launch() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let folder = tmp.path().join("selected");

@@ -964,6 +964,10 @@ msgstr ""
 msgid "Start {game} from Steam. The mod manager opens first, so you can turn mods on or off before playing."
 msgstr ""
 
+#: src/steam/shadow.rs src/ui/welcome.rs
+msgid "That installation is no longer available."
+msgstr ""
+
 #: src/steam/shadow.rs
 msgid "Adventure Mods cannot check whether Steam is running. Exit Steam completely before you confirm."
 msgstr ""
@@ -1357,10 +1361,6 @@ msgstr ""
 #: src/ui/welcome.rs
 #, rust-format
 msgid "{path} (Needs access)"
-msgstr ""
-
-#: src/ui/welcome.rs
-msgid "That installation is no longer available."
 msgstr ""
 
 #: src/ui/welcome.rs

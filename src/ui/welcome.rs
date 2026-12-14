@@ -1311,9 +1311,9 @@ mod tests {
         view.run_steps(4);
         view.get_by_label(&display_path(&data)).click();
         view.run_steps(4);
-        if let Some(button) = view.query_by_label("Set Up") {
-            button.click();
-        }
+        // The label still comes from the old scan. The click must not
+        // open the replacement before the new scan reaches the UI.
+        view.get_by_label("Set Up").click();
         view.run_steps(4);
         assert!(view.state().actions.is_empty());
         assert!(view.query_by_label("Set Up").is_none());
