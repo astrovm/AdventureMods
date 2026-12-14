@@ -1,6 +1,7 @@
 //! The setup flow for one game: every choice first, then all the work on one
 //! install screen, then a finish screen.
 
+use crate::setup::GameRoot;
 use crate::steam::shadow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -140,6 +141,7 @@ impl InstallTask {
 /// The install screen: a checklist of every work step, the current step's
 /// progress, and the error if one failed.
 struct InstallView {
+    root: GameRoot,
     tasks: Vec<InstallTask>,
     show_progress: bool,
     progress: ProgressState,
@@ -147,7 +149,7 @@ struct InstallView {
 }
 
 impl InstallView {
-    fn new(all_steps: &[SetupStep]) -> Self {
+    fn new(all_steps: &[SetupStep], root: GameRoot) -> Self {
         let tasks = all_steps
             .iter()
             .enumerate()
@@ -161,6 +163,7 @@ impl InstallView {
             })
             .collect();
         Self {
+            root,
             tasks,
             show_progress: false,
             progress: ProgressState::default(),
@@ -416,12 +419,15 @@ impl SetupFlow {
             return;
         }
 
-        if let Err(err) = self.game.verify_location() {
-            return self.show_error(&err.to_string());
-        }
         if self.install.is_none() {
-            self.install = Some(InstallView::new(&self.steps));
-            self.start_prefetch();
+            let root = match GameRoot::open(&self.game) {
+                Ok(root) => root,
+                Err(err) => return self.show_error(&err.to_string()),
+            };
+            self.install = Some(InstallView::new(&self.steps, root.clone()));
+            self.start_prefetch(root);
+        } else if let Err(err) = self.game.verify_location() {
+            return self.show_error(&err.to_string());
         }
         let current = self.current;
         let install = self
@@ -429,7 +435,8 @@ impl SetupFlow {
             .as_mut()
             .expect("install view was just created");
         install.show_step(&self.steps, current);
-        self.start_task(step.id);
+        let root = install.root.clone();
+        self.start_task(step.id, root);
     }
 
     fn selected_downloads(&self) -> Vec<&'static ModEntry> {
@@ -444,7 +451,7 @@ impl SetupFlow {
 
     /// Start downloading the selected mods now, so they arrive while the
     /// runtime, conversion and mod manager install.
-    fn start_prefetch(&mut self) {
+    fn start_prefetch(&mut self, root: GameRoot) {
         let selected = self.selected_downloads();
         if selected.is_empty() {
             return;
@@ -457,7 +464,6 @@ impl SetupFlow {
         let progress = Arc::new(PrefetchProgress::new(selected.len()));
         let worker_cancel = cancel.clone();
         let worker_progress = progress.clone();
-        let game_path = self.game.path.clone();
         std::thread::spawn(move || {
             // Never two writers for one archive: let a cancelled run stop first.
             if let Some(previous) = previous {
@@ -467,7 +473,7 @@ impl SetupFlow {
                 let report = |name: &'static str, event: PrefetchEvent| {
                     worker_progress.record(name, event, Instant::now());
                 };
-                prefetch_archives(&game_path, &selected, &worker_cancel, &report);
+                prefetch_archives(root.path(), &selected, &worker_cancel, &report);
             }
             drop(done_tx);
         });
@@ -512,38 +518,33 @@ impl SetupFlow {
         }
     }
 
-    fn start_task(&mut self, step_id: StepId) {
+    fn start_task(&mut self, step_id: StepId, root: GameRoot) {
         let cancel = Arc::new(AtomicBool::new(false));
         let (result_tx, result) = mpsc::channel();
         let (progress_tx, progress) = async_channel::bounded::<ProgressMsg>(32);
         let samples = Arc::new(ProgressSamples::default());
-        let game = self.game.clone();
+        let kind = self.game.kind;
         let work = self.work;
 
         let client = self.client.clone();
         let job: Box<dyn FnOnce() -> anyhow::Result<()> + Send> = match step_id {
             StepId::Dotnet => {
-                Box::new(move || (work.install_runtimes)(&game.path, game.kind, client.as_ref()))
+                Box::new(move || (work.install_runtimes)(root.path(), kind, client.as_ref()))
             }
             StepId::ConvertSteam => {
                 let progress = step_progress(progress_tx, samples.clone());
-                Box::new(move || (work.convert_steam)(&game.path, Some(progress)))
+                Box::new(move || (work.convert_steam)(root.path(), Some(progress)))
             }
             StepId::InstallModManager => {
                 let progress = step_progress(progress_tx, samples.clone());
                 Box::new(move || {
-                    (work.install_mod_manager)(
-                        &game.path,
-                        game.kind,
-                        Some(progress),
-                        client.as_ref(),
-                    )
+                    (work.install_mod_manager)(root.path(), kind, Some(progress), client.as_ref())
                 })
             }
             // Only work steps run, and this is the last one.
             other => {
                 debug_assert_eq!(other, StepId::DownloadMods);
-                self.install_mods_job(&cancel, progress_tx, &samples)
+                self.install_mods_job(root, &cancel, progress_tx, &samples)
             }
         };
 
@@ -562,6 +563,7 @@ impl SetupFlow {
     /// Wait for the background downloads, then install the chosen mods.
     fn install_mods_job(
         &mut self,
+        root: GameRoot,
         cancel: &Arc<AtomicBool>,
         progress_tx: async_channel::Sender<ProgressMsg>,
         samples: &Arc<ProgressSamples>,
@@ -595,7 +597,7 @@ impl SetupFlow {
             game.verify_location()?;
             let total = selected.len();
             (work.install_mods)(
-                &game.path,
+                root.path(),
                 game.kind,
                 &selected,
                 width,
@@ -604,7 +606,8 @@ impl SetupFlow {
                 &mut |progress| {
                     apply_install_progress(progress, &cancel, &progress_tx, &samples, total)
                 },
-            )
+            )?;
+            game.verify_location()
         })
     }
 
@@ -1138,7 +1141,7 @@ impl SetupFlow {
     pub fn show_body(&mut self, ui: &mut Ui, images: &mut ImageCache) {
         self.show_picker(ui.ctx());
 
-        if self.error.is_some() && !self.on_work_step() {
+        if self.error.is_some() && self.install.is_none() {
             let message = self.error.clone().unwrap_or_default();
             centered(ui, |ui| {
                 widgets::status_page(ui, "✖", Tone::Error, tr!("Something Went Wrong"), &message);

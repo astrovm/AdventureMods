@@ -62,13 +62,8 @@ pub(crate) fn restore_confirmed(
     game: &Game,
     restore: fn(&Path, GameKind) -> Result<RestoreReport>,
 ) -> Result<RestoreReport> {
-    let Some(location) = &game.shadow_location else {
-        return restore(&game.path, game.kind);
-    };
-    let dir = super::shadow_profile::open_dir(&game.path)?;
-    let root = super::shadow_profile::directory(&dir).join(".");
-    location.verify(&game.path, &root)?;
-    restore(&root, game.kind)
+    let root = super::GameRoot::open(game)?;
+    restore(root.path(), game.kind)
 }
 
 /// Put back the original launcher and data DLL and remove the mod loader.

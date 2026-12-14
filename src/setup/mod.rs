@@ -12,3 +12,42 @@ pub mod shadow_catalog;
 pub mod shadow_profile;
 pub mod steps;
 pub mod types;
+
+/// A single installation for the whole operation, including prefetch threads,
+/// retries and archive extraction. Keep the directory open until the last user
+/// finishes, even if the original path is replaced while a download is pending.
+#[derive(Clone)]
+pub(crate) struct GameRoot {
+    path: std::path::PathBuf,
+    _handle: Option<std::sync::Arc<std::fs::File>>,
+}
+
+impl GameRoot {
+    pub(crate) fn open(game: &crate::steam::game::Game) -> anyhow::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let Some(location) = &game.shadow_location else {
+            return Ok(Self {
+                path: game.path.clone(),
+                _handle: None,
+            });
+        };
+        game.verify_location()?;
+        let handle = shadow_profile::open_dir(&game.path)?;
+        // 7-Zip runs in another process. Its /proc/self refers to the child.
+        // The final dot makes symlink_metadata inspect the open directory.
+        let path = std::path::PathBuf::from(format!(
+            "/proc/{}/fd/{}/.",
+            std::process::id(),
+            handle.as_raw_fd()
+        ));
+        location.verify(&game.path, &path)?;
+        Ok(Self {
+            path,
+            _handle: Some(std::sync::Arc::new(handle)),
+        })
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}

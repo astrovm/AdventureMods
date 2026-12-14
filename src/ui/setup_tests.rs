@@ -1735,7 +1735,8 @@ fn going_back_with_nothing_to_return_to_leaves_setup() {
 #[test]
 fn the_install_view_ignores_unknown_steps() {
     let steps = steps::steps_for_game(GameKind::SA2);
-    let mut view = InstallView::new(&steps);
+    let game = Game::new(GameKind::SA2, "/not-used".into());
+    let mut view = InstallView::new(&steps, GameRoot::open(&game).expect("Sonic game"));
     view.set_pending_note(0, Some("Ignored".to_owned()));
     view.show_error(0, "Ignored");
     assert!(view.tasks.iter().all(|task| task.pending_note.is_none()));
@@ -1968,7 +1969,8 @@ fn shadow_work_step_shows_the_folder_error_before_the_install_view_exists() -> a
     view.run_steps(3);
     view.get_by_label("That installation is no longer available.");
     view.get_by_label("Try Again");
-    view.get_by_label("Back");
+    act(&mut view, SetupFlow::on_back);
+    assert_eq!(step_id(view.state()), StepId::SelectMods);
     Ok(())
 }
 
@@ -1994,7 +1996,9 @@ fn shadow_retry_cannot_write_to_a_replacement_game() -> anyhow::Result<()> {
     };
     let mut setup = flow(GameKind::Shadow, &selected, service);
     let (tx, _rx) = async_channel::bounded(1);
+    let root = GameRoot::open(&setup.game)?;
     let job = setup.install_mods_job(
+        root,
         &Arc::new(AtomicBool::new(false)),
         tx,
         &Arc::new(ProgressSamples::default()),
@@ -2021,7 +2025,9 @@ fn shadow_rechecks_the_folder_between_steps_and_before_launch() -> anyhow::Resul
     std::fs::create_dir(&folder)?;
     let mut setup = flow(GameKind::Shadow, &folder, work());
     let (tx, _rx) = async_channel::bounded(1);
+    let root = GameRoot::open(&setup.game)?;
     let job = setup.install_mods_job(
+        root,
         &Arc::new(AtomicBool::new(false)),
         tx,
         &Arc::new(ProgressSamples::default()),
@@ -2040,6 +2046,15 @@ fn shadow_rechecks_the_folder_between_steps_and_before_launch() -> anyhow::Resul
     assert!(setup.error.take().is_some());
     assert!(!setup.busy());
     assert!(setup.install.is_none());
+    // If a preceding worker still owns the original directory, a new step
+    // must also stop before starting another worker at a redirected path.
+    std::fs::remove_dir(&folder)?;
+    std::fs::rename(tmp.path().join("moved"), &folder)?;
+    setup.install = Some(InstallView::new(&setup.steps, GameRoot::open(&setup.game)?));
+    std::fs::rename(&folder, tmp.path().join("moved"))?;
+    setup.enter_step();
+    assert!(setup.error.take().is_some());
+    assert!(!setup.busy());
     setup.current += 1;
     setup.play_in_steam();
     assert!(setup.error.is_some());

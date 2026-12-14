@@ -297,7 +297,7 @@ fn publish(
         // between the final check and the swap is accounted for. Keep both
         // trees if anything changed, including writes to the new directory.
         if let Err(error) = verify_personal_files(root, &dest, &personal) {
-            let backup = staging.keep();
+            let backup = crate::steam::shadow::host_path(&staging.keep());
             let message = trf!(
                 "The mod changed during setup. Close the game and check the extra copy in {path} before trying again.",
                 path = crate::path_display::display_path(&backup)

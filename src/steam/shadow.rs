@@ -17,7 +17,9 @@ const MANAGER_DIR: &str = ".adventure-mods/manager";
 
 /// Steam and Wine need the host path, even when Adventure Mods sees a portal grant.
 pub(crate) fn host_path(path: &Path) -> PathBuf {
-    library::portal_host_path(path).unwrap_or_else(|| library::try_canonicalize(path))
+    // Resolve an open directory descriptor back to its portal location first.
+    let canonical = library::try_canonicalize(path);
+    library::portal_host_path(&canonical).unwrap_or(canonical)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

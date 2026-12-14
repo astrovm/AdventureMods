@@ -344,7 +344,10 @@ fn run_restore(args: RestoreArgs, out: &mut CliOutput) -> Result<()> {
         path = out.path(&display_path(&game_path))
     ))?;
 
-    let report = crate::setup::restore::restore_original_game(&game_path, game_kind)?;
+    let report = crate::setup::restore::restore_confirmed(
+        &Game::new(game_kind, game_path),
+        crate::setup::restore::restore_original_game,
+    )?;
     if report.changes.is_empty() && !report.needs_steam_verify {
         let nothing = tr!("Nothing to restore: this game was not modified by setup.");
         out.writeln(nothing)?;
@@ -398,6 +401,7 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
     } else {
         resolve_game_path(&args, game_kind)?
     };
+    let game = Game::new(game_kind, game_path.clone());
     let selected_mods = if rich_prompts {
         resolve_setup_mods_rich(&args, game_kind, &prompt)?
     } else {
@@ -456,8 +460,10 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
     ))?;
     out.writeln("")?;
 
+    let root = crate::setup::GameRoot::open(&game)?;
+    let game_path = root.path();
     let mod_install = ModInstallStep {
-        game_path: &game_path,
+        game_path,
         game_kind,
         selected_mods: &selected_mods,
         width,
@@ -472,7 +478,7 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
     let stop_prefetch = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         let mut prefetch = Some(scope.spawn(|| {
-            pipeline::prefetch_mod_archives(&game_path, &selected_mods, &stop_prefetch, &|_, _| {})
+            pipeline::prefetch_mod_archives(game_path, &selected_mods, &stop_prefetch, &|_, _| {})
         }));
         let result = (|| -> Result<()> {
             for (offset, action) in actions.into_iter().enumerate() {
@@ -487,7 +493,7 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
                     SetupAction::InstallDotnet => {
                         run_setup_step(out, step_index, total_steps, label, || {
                             runtime_installer::install_for_game_in(
-                                &game_path,
+                                game_path,
                                 game_kind,
                                 client.as_ref(),
                             )
@@ -495,13 +501,13 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
                     }
                     SetupAction::ConvertSteam => {
                         run_download_step(out, step_index, total_steps, label, |progress_fn| {
-                            sadx::convert_steam_to_2004(&game_path, progress_fn)
+                            sadx::convert_steam_to_2004(game_path, progress_fn)
                         })?;
                     }
                     SetupAction::InstallModManager => {
                         run_download_step(out, step_index, total_steps, label, |progress_fn| {
                             common::install_mod_manager_in(
-                                &game_path,
+                                game_path,
                                 game_kind,
                                 progress_fn,
                                 client.as_ref(),
@@ -521,6 +527,7 @@ fn run_setup(args: SetupArgs, out: &mut CliOutput) -> Result<()> {
         stop_prefetch.store(true, std::sync::atomic::Ordering::Relaxed);
         result
     })?;
+    game.verify_location()?;
     if game_kind == GameKind::Shadow {
         out.writeln(shadow::finish_message())?;
     } else {

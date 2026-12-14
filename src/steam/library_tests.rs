@@ -2041,6 +2041,24 @@ fn shadow_uses_the_granted_steam_client_and_host_game_path() -> anyhow::Result<(
         .expect("game");
     assert_eq!(game.path, portal);
     assert_eq!(shadow::host_path(&game.path), host);
+    let root = crate::setup::GameRoot::open(&game)?;
+    assert_eq!(shadow::host_path(root.path()), host);
+    assert_eq!(
+        shadow::launch_id(root.path())?,
+        shadow::launch_id(&game.path)?
+    );
+    crate::setup::config::write_manager_json(root.path(), game.kind)?;
+    let manager = shadow::manager_dir(&game.path).join("SAManager/Manager.json");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&manager)?)?;
+    assert_eq!(
+        saved["GameEntries"][0]["Directory"],
+        format!("Z:{}", host.to_string_lossy().replace('/', "\\"))
+    );
+    let from_child = std::process::Command::new("cat")
+        .arg(shadow::manager_dir(root.path()).join("SAManager/Manager.json"))
+        .output()?;
+    assert!(from_child.status.success());
+    assert_eq!(from_child.stdout, fs::read(&manager)?);
     let client = shadow::check_setup(&portal, &[steam.clone(), alias])?;
     assert_eq!(client.root, steam);
     assert!(!client.registered);
@@ -2070,7 +2088,7 @@ fn shadow_uses_the_granted_steam_client_and_host_game_path() -> anyhow::Result<(
             );
             let client = shadow::check_setup(&portal, &[])?;
             assert_eq!(client.root, steam);
-            shadow::register(&portal, client)?;
+            shadow::register(root.path(), client)?;
             assert!(shadow::check_setup(&portal, &[])?.registered);
             Ok(())
         },
