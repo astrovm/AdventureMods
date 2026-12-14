@@ -478,6 +478,11 @@ pub fn generate_config(
             language_selection,
         ),
         GameKind::Shadow => {
+            // A manager save or manual edit may have changed a folder since
+            // the parallel download workers checked it.
+            for entry in selected_mods {
+                super::common::validate_shadow_install(game_path, entry)?;
+            }
             let selected = selected_mods
                 .iter()
                 .filter_map(|entry| entry.dir_name)

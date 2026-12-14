@@ -1604,3 +1604,32 @@ fn shadow_rejects_a_late_proton_grant_and_a_stale_steam_client() -> anyhow::Resu
     assert!(app.status.as_ref().is_some_and(|(_, err)| *err));
     Ok(())
 }
+
+#[test]
+fn shadow_queued_start_presses_cannot_install_before_showing_mod_selection() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let game = fixture.library.join("My Shadow");
+    std::fs::create_dir_all(&game)?;
+    std::fs::write(game.join("ShadowRecomp"), b"\x7fELF")?;
+    std::fs::write(game.join("proton-ready"), "")?;
+    let mut view = fixture.harness();
+    run_until(&mut view, "scan", scanned);
+    press(&mut view, "Shadow Recompiled");
+    *fixture.folder.borrow_mut() = Some(game);
+    press(&mut view, "Choose Folder");
+    run_until(&mut view, "game", |app| scanned(app) && app.setup.is_some());
+
+    let app = view.state_mut();
+    let setup = app.setup.as_mut().expect("setup");
+    assert_eq!(setup.pad_next_label(), Some("Continue"));
+    app.pad_presses.extend([PadButton::Start, PadButton::Start]);
+    app.handle_pad_presses();
+    assert!(app.pad_presses.is_empty());
+    let setup = app.setup.as_mut().expect("setup");
+    assert!(!setup.busy());
+    assert_eq!(setup.pad_next_label(), Some("Install"));
+    view.run_steps(2);
+    view.get_by_label("Choose Mods");
+    view.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Shadow Reloaded");
+    Ok(())
+}

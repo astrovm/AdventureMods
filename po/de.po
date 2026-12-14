@@ -370,6 +370,11 @@ msgstr "Öffne in Steam Eigenschaften → Kompatibilität von {game} und erzwing
 msgid "Could not open the window: {error}"
 msgstr "Das Fenster konnte nicht geöffnet werden: {error}"
 
+#: src/setup/common.rs src/setup/pipeline.rs
+#, rust-format
+msgid "Failed to install mods: {mods}"
+msgstr "Mods konnten nicht installiert werden: {mods}"
+
 #: src/setup/common.rs
 #, rust-format
 msgid "Move the existing folder {path} or deselect this mod."
@@ -384,11 +389,6 @@ msgstr "Unbekannte Untertitelsprache: „{value}“"
 #, rust-format
 msgid "Unknown voice language '{value}'"
 msgstr "Unbekannte Sprachausgabe: „{value}“"
-
-#: src/setup/pipeline.rs
-#, rust-format
-msgid "Failed to install mods: {mods}"
-msgstr "Mods konnten nicht installiert werden: {mods}"
 
 #: src/setup/pipeline.rs
 #, rust-format
@@ -866,8 +866,8 @@ msgstr "Das verschobene Profil lässt sich nicht zuordnen. Stelle es im ursprün
 
 #: src/setup/shadow_profile.rs
 #, rust-format
-msgid "Disable {manual} in SA Mod Manager before installing {selected}."
-msgstr "Deaktiviere {manual} in SA Mod Manager, bevor du {selected} installierst."
+msgid "Disable {manual} in SA Mod Manager before enabling {selected}."
+msgstr "Deaktiviere {manual} in SA Mod Manager, bevor du {selected} aktivierst."
 
 #: src/setup/steps.rs
 msgid "Install .NET Runtime"

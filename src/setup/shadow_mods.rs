@@ -65,21 +65,67 @@ fn prepare(staging: &Path, entry: &ModEntry) -> Result<(PathBuf, BTreeSet<PathBu
             "Reserved filename in mod: {reserved}"
         );
     }
-    // Every supported package contains game data. Metadata, screenshots and
-    // default settings alone must never replace a working installation.
     let root = staging.join(root);
+    check_assets(&root, &files, &files)?;
+    Ok((root, files))
+}
+
+fn manifest(root: &Path, existing: &BTreeSet<PathBuf>) -> Result<Option<BTreeSet<PathBuf>>> {
+    if existing.contains(Path::new(FILES)) {
+        return Ok(Some(serde_json::from_slice(&fs::read(root.join(FILES))?)?));
+    }
+    Ok(None)
+}
+
+// Check every shipped game asset, including on offline reuse. Only open paths
+// found in the local inventory. The manifest itself is editable by the user.
+fn check_assets(
+    root: &Path,
+    existing: &BTreeSet<PathBuf>,
+    shipped: &BTreeSet<PathBuf>,
+) -> Result<()> {
+    let mut found = false;
+    for file in shipped {
+        // Saves sometimes use the same extensions as level data.
+        if is_save(file) {
+            continue;
+        }
+        let asset = file.extension().is_some_and(|extension| {
+            [
+                "one", "dat", "txd", "dff", "xncp", "pac", "fnt", "adx", "bin", "met", "bon",
+                "flo", "fog", "srd", "inf",
+            ]
+            .iter()
+            .any(|ext| extension.eq_ignore_ascii_case(ext))
+        });
+        let mapping = file
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("replace.ini"));
+        if asset || mapping {
+            ensure!(
+                existing.contains(file) && root.join(file).metadata()?.len() != 0,
+                "Missing or empty game asset: {}",
+                file.display()
+            );
+            found |= asset;
+        }
+    }
+    ensure!(found, "The Shadow mod contains no game assets");
+    Ok(())
+}
+
+pub(super) fn validate_installed(dest: &Path, entry: &ModEntry) -> Result<()> {
+    let handle = super::shadow_profile::open_dir(dest)?;
+    let root = super::shadow_profile::directory(&handle);
+    let existing = inventory(&root)?;
+    let descriptor = fs::read_to_string(root.join("mod.ini"))?;
     ensure!(
-        files.iter().any(|file| {
-            file.extension().is_some_and(|extension| {
-                ["one", "dat", "txd", "dff", "xncp", "pac", "fnt", "adx"]
-                    .iter()
-                    .any(|ext| extension.eq_ignore_ascii_case(ext))
-            }) && root.join(file).metadata().is_ok_and(|meta| meta.len() != 0)
-        }),
-        "The Shadow archive for {} contains no game assets",
+        shadow_catalog::matches_archive(entry, &descriptor),
+        "Unexpected mod.ini for {}",
         entry.name
     );
-    Ok((root, files))
+    let shipped = manifest(&root, &existing)?;
+    check_assets(&root, &existing, shipped.as_ref().unwrap_or(&existing))
 }
 
 fn is_save(path: &Path) -> bool {
@@ -92,11 +138,7 @@ fn is_save(path: &Path) -> bool {
 /// Retain additional user files, but allow authors to retire shipped files.
 fn carry_over(old: &Path, staged: &Path, incoming: &BTreeSet<PathBuf>) -> Result<()> {
     let existing = inventory(old)?;
-    let shipped: Option<BTreeSet<PathBuf>> = if existing.contains(Path::new(FILES)) {
-        Some(serde_json::from_slice(&fs::read(old.join(FILES))?)?)
-    } else {
-        None
-    };
+    let shipped = manifest(old, &existing)?;
     // Remove package defaults only once and before copying user files. On a
     // case-sensitive drive both Config.ini and config.ini may contain settings.
     let settings = |path: &Path| path.as_os_str().eq_ignore_ascii_case(MOD_USER_CONFIG_FILE);
@@ -113,7 +155,9 @@ fn carry_over(old: &Path, staged: &Path, incoming: &BTreeSet<PathBuf>) -> Result
             continue;
         }
         if !settings(&path) && !is_save(&path) {
-            if shipped.as_ref().unwrap_or(incoming).contains(&path) {
+            // A path in the new release is not evidence of who created the
+            // old file. Without an earlier inventory, keep it or stop.
+            if shipped.as_ref().is_some_and(|files| files.contains(&path)) {
                 continue;
             }
             ensure!(

@@ -111,7 +111,7 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
         ),
         ("/dl/10", ok("deck")),
     ]));
-    let run = |width: &str, height: &str| {
+    let run = |width: &str, height: &str, catalog: &str| {
         let mut command = cli(home);
         command
             .args([
@@ -131,10 +131,7 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
             .arg(&steam)
             .env("ADVENTURE_MODS_7ZZ", &fixture.fake_7zz)
             .env("ADVENTURE_MODS_URL_SA_MOD_MANAGER", server.url("/manager"))
-            .env(
-                "ADVENTURE_MODS_GAMEBANANA_API_BASE",
-                server.url("/catalog?fields=Files"),
-            )
+            .env("ADVENTURE_MODS_GAMEBANANA_API_BASE", server.url(catalog))
             .env("ADVENTURE_MODS_GAMEBANANA_DL_BASE", server.url("/dl/"));
         for major in ["8", "10"] {
             command.env(
@@ -151,7 +148,7 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
         command.output().expect("run setup")
     };
     let deck = || {
-        let result = run("1280", "800");
+        let result = run("1280", "800", "/catalog?fields=Files");
         assert!(
             result.status.success(),
             "{}\n{}",
@@ -198,8 +195,20 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
     );
     deck();
     assert_eq!(first, fs::read(&shortcut)?);
+    let data = game.join("mods/Remastered Flashbacks/image.txd");
+    fs::remove_file(&data)?;
+    let previous = fs::read(&profile)?;
+    let offline = run("1280", "800", "/offline?fields=Files");
+    assert!(
+        !offline.status.success(),
+        "missing game files require repair"
+    );
+    assert_eq!(previous, fs::read(&profile)?);
+    assert!(!data.exists());
+    deck();
+    assert_eq!(fs::read(&data)?, b"16x10");
     // The server has no 16:9 archive. Never silently activate the Deck variant.
-    let error = run("1920", "1080");
+    let error = run("1920", "1080", "/catalog?fields=Files");
     assert!(
         !error.status.success(),
         "{}",
@@ -219,10 +228,47 @@ fn shadow_setup_uses_a_separate_manager_prefix_and_the_deck_archive() -> anyhow:
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    if profile.exists() {
-        let restored: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
-        assert_eq!(restored["EnabledMods"], serde_json::json!([]));
-    }
+    let restored: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
+    assert_eq!(restored["EnabledMods"], serde_json::json!([]));
+
+    // Start with a manager-only index. Remove the managed profile in the
+    // manager, then block restoration of the index by making its folder read-only.
+    use std::os::unix::fs::PermissionsExt;
+    let profiles = game.join("mods/.modloader/profiles");
+    let lower = profiles.join("profiles.json");
+    let upper = profiles.join("Profiles.json");
+    let backup = profiles.join(".adventure-mods-activation");
+    fs::rename(&lower, &upper)?;
+    deck();
+    let next = br#"{"ProfilesList":[{"Filename":"New.json"}]}"#;
+    let personal = br#"{"EnabledMods":["Personal"]}"#;
+    fs::write(profiles.join("New.json"), personal)?;
+    fs::write(&lower, next)?;
+    fs::remove_file(&profile)?;
+    let restore = || {
+        cli(home)
+            .args(["restore", "--game", "shadow", "--game-path"])
+            .arg(&alias)
+            .output()
+    };
+    fs::set_permissions(&profiles, fs::Permissions::from_mode(0o555))?;
+    let failed = restore();
+    fs::set_permissions(&profiles, fs::Permissions::from_mode(0o755))?;
+    assert!(!failed?.status.success());
+    assert!(backup.is_file());
+    assert_eq!(fs::read(&lower)?, next);
+    assert!(!upper.exists());
+    let result = restore()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(&upper)?, next);
+    assert!(!lower.exists());
+    assert!(!backup.exists());
+    assert_eq!(fs::read(profiles.join("New.json"))?, personal);
+    assert_eq!(first, fs::read(&shortcut)?);
     assert_eq!(fs::read(game.join("ShadowRecomp"))?, b"\x7fELF");
     assert!(!game.join("Launcher.exe").exists());
     assert!(game.join("mods/Remastered Flashbacks/image.txd").is_file());

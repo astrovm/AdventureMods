@@ -599,7 +599,12 @@ impl AdventureModsApp {
                 continue;
             }
             if let Some(setup) = &mut self.setup {
+                let screen = setup.screen_key();
                 setup.handle_pad(press);
+                // Queued presses belong to the screen the player saw.
+                if setup.screen_key() != screen {
+                    break;
+                }
             } else if press == PadButton::Refresh && !self.scanning() {
                 self.detect_games();
             }

@@ -369,6 +369,11 @@ msgstr ""
 msgid "Could not open the window: {error}"
 msgstr ""
 
+#: src/setup/common.rs src/setup/pipeline.rs
+#, rust-format
+msgid "Failed to install mods: {mods}"
+msgstr ""
+
 #: src/setup/common.rs
 #, rust-format
 msgid "Move the existing folder {path} or deselect this mod."
@@ -382,11 +387,6 @@ msgstr ""
 #: src/setup/config.rs
 #, rust-format
 msgid "Unknown voice language '{value}'"
-msgstr ""
-
-#: src/setup/pipeline.rs
-#, rust-format
-msgid "Failed to install mods: {mods}"
 msgstr ""
 
 #: src/setup/pipeline.rs
@@ -861,7 +861,7 @@ msgstr ""
 
 #: src/setup/shadow_profile.rs
 #, rust-format
-msgid "Disable {manual} in SA Mod Manager before installing {selected}."
+msgid "Disable {manual} in SA Mod Manager before enabling {selected}."
 msgstr ""
 
 #: src/setup/steps.rs

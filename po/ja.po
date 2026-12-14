@@ -370,6 +370,11 @@ msgstr "Steamで、{game}のプロパティ → 互換性を開いてProton 10.0
 msgid "Could not open the window: {error}"
 msgstr "ウィンドウを開けませんでした：{error}"
 
+#: src/setup/common.rs src/setup/pipeline.rs
+#, rust-format
+msgid "Failed to install mods: {mods}"
+msgstr "Modをインストールできませんでした：{mods}"
+
 #: src/setup/common.rs
 #, rust-format
 msgid "Move the existing folder {path} or deselect this mod."
@@ -384,11 +389,6 @@ msgstr "不明な字幕の言語「{value}」です"
 #, rust-format
 msgid "Unknown voice language '{value}'"
 msgstr "不明な音声の言語「{value}」です"
-
-#: src/setup/pipeline.rs
-#, rust-format
-msgid "Failed to install mods: {mods}"
-msgstr "Modをインストールできませんでした：{mods}"
 
 #: src/setup/pipeline.rs
 #, rust-format
@@ -866,8 +866,8 @@ msgstr "移動したプロファイルを特定できません。元のゲーム
 
 #: src/setup/shadow_profile.rs
 #, rust-format
-msgid "Disable {manual} in SA Mod Manager before installing {selected}."
-msgstr "{selected} をインストールする前に、SA Mod Managerで {manual} を無効にしてください。"
+msgid "Disable {manual} in SA Mod Manager before enabling {selected}."
+msgstr "{selected} を有効にする前に、SA Mod Managerで {manual} を無効にしてください。"
 
 #: src/setup/steps.rs
 msgid "Install .NET Runtime"

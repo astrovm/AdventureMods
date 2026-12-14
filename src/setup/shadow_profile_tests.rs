@@ -991,28 +991,196 @@ fn interrupted_first_profile_and_index_writes_are_recoverable() -> Result<()> {
 }
 
 #[test]
-fn restore_retries_a_failed_backup_removal_after_deleting_the_managed_profile() -> Result<()> {
+fn restore_retries_a_failed_index_or_backup_change_after_deleting_the_managed_profile() -> Result<()>
+{
     use std::os::unix::fs::PermissionsExt;
+    for both in [true, false] {
+        let (game, dir) = game_with_profiles()?;
+        if both {
+            fs::write(dir.join("Default.json"), "{}")?;
+            fs::write(dir.join("profiles.json"), super::DEFAULT_INDEX)?;
+            fs::write(dir.join("Profiles.json"), super::DEFAULT_INDEX)?;
+        }
+        apply(game.path(), &["reloaded"], CATALOG)?;
+        let custom = dir.join("Custom.json");
+        let original = br#"{"EnabledMods":["My mod","reloaded"]}"#;
+        fs::write(&custom, original)?;
+        fs::write(
+            dir.join("profiles.json"),
+            r#"{"ProfilesList":[{"Filename":"Custom.json"}]}"#,
+        )?;
+        fs::remove_file(dir.join("Default.json"))?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+        let error = restore(game.path()).expect_err("read-only directory");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+        assert_eq!(
+            error.downcast::<std::io::Error>()?.kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(is_managed(game.path()));
+        assert!(restore(game.path())?);
+        assert!(!is_managed(game.path()));
+        assert_eq!(fs::read(custom)?, original);
+        assert_eq!(dir.join("Profiles.json").exists(), both);
+        if both {
+            assert_eq!(
+                fs::read(dir.join("Profiles.json"))?,
+                fs::read(dir.join("profiles.json"))?
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn restore_finishes_the_index_before_removing_the_last_recovery_record() -> Result<()> {
+    use rustix::fs::inotify;
+    use std::mem::MaybeUninit;
+    for both in [false, true] {
+        let (game, dir) = game_with_profiles()?;
+        let index = r#"{"ProfileIndex":1,"ProfilesList":[{"Filename":"Default.json"},{"Filename":"Alternate.json"}]}"#;
+        fs::write(dir.join("Profiles.json"), index)?;
+        if both {
+            fs::write(dir.join("profiles.json"), index)?;
+        }
+        fs::write(dir.join("Default.json"), r#"{"EnabledMods":["Main"]}"#)?;
+        fs::write(dir.join("Alternate.json"), r#"{"EnabledMods":["Alt"]}"#)?;
+        apply(game.path(), &["reloaded"], CATALOG)?;
+        assert_eq!(
+            native_profile(&dir)?["EnabledMods"],
+            json!(["Alt", "reloaded"])
+        );
+        // Observe the actual publication order, without interrupting a process
+        // at a timing-dependent point between two filesystem operations.
+        let watch = inotify::init(inotify::CreateFlags::NONBLOCK)?;
+        inotify::add_watch(
+            &watch,
+            dir.as_path(),
+            inotify::WatchFlags::MOVED_TO
+                | inotify::WatchFlags::DELETE
+                | inotify::WatchFlags::CREATE,
+        )?;
+        assert!(restore(game.path())?);
+        let mut buf = [MaybeUninit::uninit(); 4096];
+        let mut reader = inotify::Reader::new(watch, &mut buf);
+        let mut published = false;
+        loop {
+            let event = reader.next()?;
+            let name = event.file_name().context("missing name")?.to_str()?;
+            if name == "Profiles.json" {
+                published = true;
+            }
+            if name == BACKUP && event.events().contains(inotify::ReadFlags::DELETE) {
+                assert!(
+                    published,
+                    "recovery ended before the original index was in place"
+                );
+                break;
+            }
+        }
+        assert_eq!(dir.join("profiles.json").exists(), both);
+        assert_eq!(
+            native_profile(&dir)?["EnabledMods"],
+            if both {
+                json!(["Alt"])
+            } else {
+                json!(["Main"])
+            }
+        );
+        assert_eq!(fs::read_to_string(dir.join("Profiles.json"))?, index);
+    }
+    Ok(())
+}
+
+#[test]
+fn restore_rejects_new_manual_conflicts_before_editing_any_profile() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    let manual = game.path().join("mods/My UI");
+    fs::create_dir(&manual)?;
+    fs::write(manual.join("mod.ini"), "Name=UI Fixes")?;
+    let path = dir.join("Default.json");
+    fs::write(&path, r#"{"EnabledMods":["reloaded","custom"]}"#)?;
+    apply(game.path(), &[], CATALOG)?;
+    let changed = br#"{"EnabledMods":["My UI","custom"],"ModsList":["reloaded","My UI"]}"#;
+    fs::write(&path, changed)?;
+    let backup = fs::read(dir.join(BACKUP))?;
+    let err = restore(game.path()).expect_err("manual UI Fixes conflicts with restored Reloaded");
+    assert!(err.to_string().contains("My UI"), "{err}");
+    assert_eq!(fs::read(&path)?, changed);
+    assert_eq!(fs::read(dir.join(BACKUP))?, backup);
+    fs::write(&path, r#"{"EnabledMods":["custom"],"ModsList":["My UI"]}"#)?;
+    assert!(restore(game.path())?);
+    assert_eq!(read(&path)?["EnabledMods"], json!(["reloaded", "custom"]));
+    assert_eq!(read(&path)?["ModsList"], json!(["My UI"]));
+    Ok(())
+}
+
+#[test]
+fn an_index_reusing_a_deleted_profile_identity_is_not_a_profile() -> Result<()> {
     let (game, dir) = game_with_profiles()?;
     apply(game.path(), &["reloaded"], CATALOG)?;
-    let custom = dir.join("Custom.json");
-    let original = br#"{"EnabledMods":["My mod","reloaded"]}"#;
-    fs::write(&custom, original)?;
-    fs::write(
-        dir.join("profiles.json"),
-        r#"{"ProfilesList":[{"Filename":"Custom.json"}]}"#,
-    )?;
-    fs::remove_file(dir.join("Default.json"))?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
-    let error = restore(game.path()).expect_err("read-only directory");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
-    assert_eq!(
-        error.downcast::<std::io::Error>()?.kind(),
-        std::io::ErrorKind::PermissionDenied
-    );
-    assert!(is_managed(game.path()));
+    let index = dir.join("profiles.json");
+    fs::rename(dir.join("Default.json"), &index)?;
+    let fresh = br#"{"ProfilesList":[{"Filename":"New.json"}]}"#;
+    fs::write(&index, fresh)?;
+    fs::write(dir.join("New.json"), "{}")?;
     assert!(restore(game.path())?);
+    assert_eq!(fs::read(&index)?, fresh);
+    assert_eq!(fs::read(dir.join("New.json"))?, b"{}");
+    Ok(())
+}
+
+#[test]
+fn an_uppercase_only_read_only_index_blocks_setup_before_the_first_change() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (game, dir) = game_with_profiles()?;
+    let path = dir.join("Profiles.json");
+    fs::write(&path, super::DEFAULT_INDEX)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+    fs::write(dir.join("Default.json"), "{}")?;
+    assert!(super::validate(game.path(), &[]).is_err());
+    assert!(apply(game.path(), &[], CATALOG).is_err());
     assert!(!is_managed(game.path()));
-    assert_eq!(fs::read(custom)?, original);
+    assert_eq!(fs::read(path)?, super::DEFAULT_INDEX);
+    Ok(())
+}
+
+#[test]
+fn a_profile_switch_during_restore_rolls_back_only_our_own_changes() -> Result<()> {
+    use super::{Edits, IndexCase};
+    for manager in [false, true] {
+        let (game, dir) = game_with_profiles()?;
+        let profile = dir.join("Default.json");
+        let native = dir.join("profiles.json");
+        let upper = dir.join("Profiles.json");
+        let before = super::DEFAULT_INDEX;
+        let alternate = br#"{"ProfilesList":[{"Filename":"Other.json"}]}"#;
+        fs::write(&profile, "{}")?;
+        fs::write(&native, before)?;
+        let err = Edits::run(|edits| {
+            edits.write(
+                profile.clone(),
+                Some(b"{}".to_vec()),
+                &json!({"EnabledMods":["reloaded"]}),
+            )?;
+            if manager {
+                fs::rename(&native, &upper)?;
+            } else {
+                fs::write(&native, alternate)?;
+            }
+            edits.restore_index(&dir, IndexCase::Manager, before.to_vec())
+        })
+        .expect_err("the manager changed the profile index");
+        assert!(err.to_string().contains("index changed"), "{err}");
+        assert_eq!(fs::read(profile)?, b"{}");
+        if manager {
+            assert_eq!(fs::read(upper)?, before);
+            assert!(!native.exists());
+        } else {
+            assert_eq!(fs::read(native)?, alternate);
+            assert!(!upper.exists());
+        }
+        assert!(!is_managed(game.path()));
+    }
     Ok(())
 }

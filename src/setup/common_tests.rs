@@ -3081,8 +3081,11 @@ fn shadow_bad_archive_does_not_replace_a_working_installation() -> Result<()> {
         "echo 'Name=Shadow Reloaded' > mod.ini",
         "echo 'Name=Shadow Reloaded' > mod.ini; echo x > config.ini; echo text > README.md",
         "echo 'Name=Shadow Reloaded' > mod.ini; mkdir game; touch game/empty.one",
+        "echo 'Name=Shadow Reloaded' > mod.ini; mkdir save; echo player > save/user.dat",
+        "echo 'Name=Shadow Reloaded' > mod.ini; echo assets > replace.ini",
+        "echo 'Name=Shadow Reloaded' > mod.ini; echo data > good.one; touch empty.dff",
         "echo 'Name=  ' > mod.ini",
-        "echo 'Name=Model Fixes' > mod.ini",
+        "echo 'Name=Model Fixes' > mod.ini; echo mesh > wrong.dff",
         "echo 'Name=Shadow Reloaded' > mod.ini; mkdir config.ini",
         "echo 'Name=Shadow Reloaded' > mod.ini; touch .adventure-mods-files",
         "echo 'Name=Shadow Reloaded' > mod.ini; touch .adventure-mods-source",
@@ -3184,6 +3187,9 @@ fn shadow_update_respects_added_files_and_an_earlier_install_without_a_manifest(
     assert!(shadow_archive(game.path(), SHADOW_NEW, new_mod).is_err());
     assert_eq!(fs::read(dest.join("local.txt"))?, b"user");
     fs::remove_file(dest.join(".adventure-mods-files"))?;
+    assert!(shadow_archive(game.path(), SHADOW_NEW, new_mod).is_err());
+    assert_eq!(fs::read(dest.join("local.txt"))?, b"user");
+    assert_eq!(fs::read(dest.join("retired.one"))?, b"old\n");
     shadow_archive(
         game.path(),
         SHADOW_NEW,
@@ -3234,5 +3240,90 @@ fn shadow_packaged_settings_apply_when_there_are_no_user_settings() -> Result<()
     )?;
     std::os::unix::fs::symlink(dest.join("personal"), flashbacks.join("mod.ini"))?;
     assert!(!is_mod_installed(game.path(), variant));
+    Ok(())
+}
+
+#[test]
+fn shadow_reuse_requires_the_installed_mod_and_all_its_game_assets() -> Result<()> {
+    use std::fs;
+    let game = tempfile::tempdir()?;
+    let entry = &shadow_catalog::RECOMMENDED_MODS[0];
+    let dest = game.path().join("mods/reloaded");
+    let asset = dest.join("levels/stage.one");
+    let archive = "echo 'Name=Shadow Reloaded' > mod.ini; mkdir levels; echo data > levels/stage.one; echo mesh > extra.dff; echo default > config.ini";
+    shadow_archive(game.path(), SHADOW_OLD, archive)?;
+    assert!(is_mod_installed(game.path(), entry));
+    fs::remove_file(dest.join("config.ini"))?;
+    assert!(is_mod_installed(game.path(), entry));
+    fs::remove_file(&asset)?;
+    assert!(!is_mod_installed(game.path(), entry));
+    // A same-version download must repair this installation.
+    shadow_archive(game.path(), SHADOW_OLD, archive)?;
+    assert_eq!(fs::read(&asset)?, b"data\n");
+    fs::write(&asset, "")?;
+    assert!(!is_mod_installed(game.path(), entry));
+    fs::write(&asset, "ok")?;
+    fs::write(dest.join("mod.ini"), "Name=UI Fixes")?;
+    assert!(!is_mod_installed(game.path(), entry));
+    fs::write(dest.join("mod.ini"), "Name=Shadow Reloaded")?;
+    fs::write(dest.join(".adventure-mods-files"), r#"["../outside.one"]"#)?;
+    assert!(!is_mod_installed(game.path(), entry));
+    fs::remove_file(dest.join(".adventure-mods-files"))?;
+    assert!(is_mod_installed(game.path(), entry));
+    fs::remove_file(&asset)?;
+    fs::remove_file(dest.join("extra.dff"))?;
+    assert!(!is_mod_installed(game.path(), entry));
+    Ok(())
+}
+
+#[test]
+fn shadow_activation_rechecks_files_after_the_download_completes() -> Result<()> {
+    use std::fs;
+    let game = tempfile::tempdir()?;
+    let entry = &shadow_catalog::RECOMMENDED_MODS[0];
+    let activate = || {
+        config::generate_config(
+            game.path(),
+            GameKind::Shadow,
+            &[entry],
+            1920,
+            1080,
+            config::LanguageSelection::defaults_for(GameKind::Shadow),
+        )
+    };
+    shadow_archive(game.path(), SHADOW_OLD, SHADOW_FILES)?;
+    let asset = game.path().join("mods/reloaded/retired.one");
+    fs::remove_file(&asset)?;
+    let err = activate().expect_err("missing game files");
+    assert!(err.to_string().contains("Shadow Reloaded"), "{err}");
+    assert!(!shadow_profile::is_managed(game.path()));
+    fs::write(&asset, "repaired")?;
+    activate()?;
+    assert!(shadow_profile::is_managed(game.path()));
+    activate()?;
+    assert!(shadow_profile::restore(game.path())?);
+    Ok(())
+}
+
+#[test]
+fn shadow_cached_assets_require_their_shipped_mappings_and_level_data() -> Result<()> {
+    use std::fs;
+    let game = tempfile::tempdir()?;
+    let entry = &shadow_catalog::RECOMMENDED_MODS[0];
+    let dest = game.path().join("mods/reloaded");
+    let archive = "echo 'Name=Shadow Reloaded' > mod.ini; mkdir levels; echo data > levels/stage.one; echo map > levels/replace.ini; echo metadata > labels.met; mkdir save; echo user > save/profile.dat";
+    shadow_archive(game.path(), SHADOW_OLD, archive)?;
+    for name in ["levels/replace.ini", "labels.met"] {
+        let file = dest.join(name);
+        let saved = fs::read(&file)?;
+        fs::remove_file(&file)?;
+        assert!(!is_mod_installed(game.path(), entry), "missing {name}");
+        fs::write(&file, "")?;
+        assert!(!is_mod_installed(game.path(), entry), "empty {name}");
+        fs::write(&file, saved)?;
+        assert!(is_mod_installed(game.path(), entry));
+    }
+    fs::remove_file(dest.join("save/profile.dat"))?;
+    assert!(is_mod_installed(game.path(), entry));
     Ok(())
 }

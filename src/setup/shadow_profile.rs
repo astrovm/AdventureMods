@@ -472,6 +472,23 @@ impl Edits {
         cause
     }
 
+    // SA Mod Manager can switch the selected profile during restore too.
+    fn restore_index(&mut self, dir: &Path, original: IndexCase, bytes: Vec<u8>) -> Result<()> {
+        let (case, current) = read_index(dir)?;
+        ensure!(
+            case == IndexCase::Native && current.as_ref() == Some(&bytes),
+            "Shadow profile index changed"
+        );
+        let manager = dir.join(MANAGER);
+        if original == IndexCase::Manager {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            renameat_with(CWD, dir.join(NATIVE), CWD, manager, RenameFlags::NOREPLACE)?;
+        } else {
+            self.set(manager, None, Some(bytes))?;
+        }
+        Ok(())
+    }
+
     // Publish the index last. A profile switch during setup invalidates the edit.
     fn activate_index(&mut self, dir: &Path, expected: (IndexCase, Option<Vec<u8>>)) -> Result<()> {
         ensure!(read_index(dir)? == expected, "Shadow profile index changed");
@@ -535,7 +552,7 @@ fn check_manual_mods(game: &Path, enabled: &[String], selected: &[&str]) -> Resu
                 && (manual.slug == entry.slug || shadow_catalog::conflicts(manual, entry))
         }) {
             let message = trf!(
-                "Disable {manual} in SA Mod Manager before installing {selected}.",
+                "Disable {manual} in SA Mod Manager before enabling {selected}.",
                 manual = name,
                 selected = other.name
             );
@@ -654,32 +671,42 @@ pub fn restore(game: &Path) -> Result<bool> {
         let data = read_file(&path)?.context("Managed Shadow profile is missing")?;
         let mut profile: Profile = serde_json::from_slice(&data)?;
         saved.edit(&mut profile.mods, None);
+        let restored = profile
+            .mods
+            .enabled_mods
+            .iter()
+            .filter(|name| saved.catalog.contains(*name))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        check_manual_mods(game, &profile.mods.enabled_mods, &restored)?;
         let tmp = super::common::replacement_file(&path)?;
         if let Some(change) = prepare_change(saved, path, Some(data), &profile, tmp)? {
             changes.push(change);
         }
     }
+    let pending = if changes.is_empty() {
+        bytes.clone()
+    } else {
+        serde_json::to_vec_pretty(&backup)?
+    };
     Edits::run(|edits| {
-        let mut recorded = bytes;
-        if !changes.is_empty() {
-            let pending = serde_json::to_vec_pretty(&backup)?;
-            edits.set(backup_path.clone(), Some(recorded), Some(pending.clone()))?;
-            recorded = pending;
-            for (change, tmp) in changes {
-                edits.commit(change, Some(tmp))?;
-            }
+        edits.set(backup_path.clone(), Some(bytes), Some(pending.clone()))?;
+        for (change, tmp) in changes {
+            edits.commit(change, Some(tmp))?;
         }
-        edits.set(backup_path, Some(recorded), None)?;
         if let Some(bytes) = index {
-            let manager = dir.join(MANAGER);
-            if backup.index == IndexCase::Manager {
-                fs::rename(dir.join(NATIVE), manager)?;
-            } else {
-                edits.set(manager, None, Some(bytes))?;
-            }
+            edits.restore_index(&dir, backup.index, bytes)?;
         }
         Ok(())
     })?;
+    // Delete the recovery record only after all profiles and the original
+    // index are live. An interrupted cleanup can safely repeat the restore.
+    Edit {
+        path: backup_path,
+        before: Some(pending),
+        after: None,
+    }
+    .publish(None)?;
     Ok(true)
 }
 

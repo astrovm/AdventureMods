@@ -370,6 +370,11 @@ msgstr "Su Steam apri Proprietà → Compatibilità di {game} e forza Proton 10.
 msgid "Could not open the window: {error}"
 msgstr "Impossibile aprire la finestra: {error}"
 
+#: src/setup/common.rs src/setup/pipeline.rs
+#, rust-format
+msgid "Failed to install mods: {mods}"
+msgstr "Impossibile installare le mod: {mods}"
+
 #: src/setup/common.rs
 #, rust-format
 msgid "Move the existing folder {path} or deselect this mod."
@@ -384,11 +389,6 @@ msgstr "Lingua dei sottotitoli sconosciuta: '{value}'"
 #, rust-format
 msgid "Unknown voice language '{value}'"
 msgstr "Lingua delle voci sconosciuta: '{value}'"
-
-#: src/setup/pipeline.rs
-#, rust-format
-msgid "Failed to install mods: {mods}"
-msgstr "Impossibile installare le mod: {mods}"
 
 #: src/setup/pipeline.rs
 #, rust-format
@@ -866,8 +866,8 @@ msgstr "Impossibile identificare il profilo spostato. Ripristinalo nella cartell
 
 #: src/setup/shadow_profile.rs
 #, rust-format
-msgid "Disable {manual} in SA Mod Manager before installing {selected}."
-msgstr "Disattiva {manual} in SA Mod Manager prima di installare {selected}."
+msgid "Disable {manual} in SA Mod Manager before enabling {selected}."
+msgstr "Disattiva {manual} in SA Mod Manager prima di attivare {selected}."
 
 #: src/setup/steps.rs
 msgid "Install .NET Runtime"

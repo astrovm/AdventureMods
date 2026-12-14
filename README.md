@@ -80,7 +80,9 @@ You can add [Adventure Camera](https://gamebanana.com/mods/742645) and [Shadow R
 
 The native and Flatpak games have separate shortcuts. Before moving the game to another drive, select **Restore** and rename the old shortcut in Steam. If you already moved the game, Adventure Mods can recognize an unchanged profile even after a rename. If it cannot find a unique match, it keeps the backup and leaves the profiles alone. Adventure Mods does not overwrite conflicting shortcuts.
 
-Adventure Mods leaves manual mods and their activation alone. If a manual mod uses a folder needed by the selection, deselect the mod in Adventure Mods or move the manual copy out of `mods` first. If an enabled manual mod conflicts with the selection, disable it in SA Mod Manager. Updates keep your settings, saves and added files.
+Adventure Mods leaves manual mods and their activation alone. If a manual mod uses a folder needed by the selection, deselect the mod in Adventure Mods or move the manual copy out of `mods` first. If an enabled manual mod conflicts with setup or restore, disable it in SA Mod Manager and try again.
+
+Updates keep your settings, saves and added files. If a new release would overwrite a personal file, setup stops and shows the file name. Move that file outside the mod folder and try again. If game assets are missing, reconnect to the internet and run setup to repair the mod.
 
 Close SA Mod Manager before changing the selection in Adventure Mods. **Restore** returns the catalog mods to their previous state in each profile you changed. It keeps personal mods, downloads, the manager and its Steam shortcut. The native executable stays in place.
 

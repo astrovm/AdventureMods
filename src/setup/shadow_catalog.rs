@@ -311,6 +311,28 @@ mod tests {
     }
 
     #[test]
+    fn flashbacks_requires_both_the_mod_and_the_selected_ratio() {
+        let ratios = ["4x3", "5x4", "16x9", "16x10", "21x9", "32x9"];
+        for expected in ratios {
+            let entry = flashbacks(expected);
+            for actual in ratios {
+                let ini = format!(
+                    "Name={actual} Remastered Flashbacks\r\nModID=shthr.{actual}RemasteredFlashbacks\r\nGameBananaItemId=747389\r\n"
+                );
+                assert_eq!(matches_archive(&entry, &ini), expected == actual);
+            }
+            assert!(!matches_archive(
+                &entry,
+                "Name=Remastered Flashbacks\nGameBananaItemId=747389"
+            ));
+            assert!(!matches_archive(
+                &entry,
+                &format!("Name={expected} Other\nGameBananaItemId=741459")
+            ));
+        }
+    }
+
+    #[test]
     fn aspect_ratios_use_matching_archives() {
         let entry = &RECOMMENDED_MODS[5];
         for (width, height, tag) in [

@@ -87,16 +87,18 @@ pub fn mod_download_size(mod_entry: &ModEntry) -> Result<Option<u64>> {
 
 /// Whether `mod_entry` is already installed in the game's mods folder.
 pub fn is_mod_installed(game_path: &Path, mod_entry: &ModEntry) -> bool {
-    mod_entry.dir_name.is_some_and(|dir_name| {
-        let dest = game_path.join("mods").join(dir_name);
-        if matches!(mod_entry.source, ModSource::GameBananaVariant { .. }) {
-            let path = dest.join("mod.ini");
-            return !path.is_symlink()
-                && std::fs::read_to_string(path)
-                    .is_ok_and(|ini| shadow_catalog::matches_archive(mod_entry, &ini));
-        }
-        mod_install_is_complete(&dest)
-    })
+    if is_shadow_mod(mod_entry) {
+        return validate_shadow_install(game_path, mod_entry).is_ok();
+    }
+    mod_entry
+        .dir_name
+        .is_some_and(|dir_name| mod_install_is_complete(&game_path.join("mods").join(dir_name)))
+}
+
+pub(crate) fn validate_shadow_install(game: &Path, entry: &ModEntry) -> Result<()> {
+    let name = entry.dir_name.context("Missing Shadow mod folder")?;
+    shadow_mods::validate_installed(&game.join("mods").join(name), entry)
+        .with_context(|| trf!("Failed to install mods: {mods}", mods = entry.name))
 }
 
 /// The latest file of a GameBanana item: its download URL and size in bytes.
