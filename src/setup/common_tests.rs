@@ -3360,3 +3360,15 @@ fn shadow_cached_assets_require_their_shipped_mappings_and_level_data() -> Resul
     assert!(is_mod_installed(game.path(), entry));
     Ok(())
 }
+
+#[test]
+fn shadow_manager_executable_must_be_a_regular_file() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let exe = tmp.path().join("SAModManager.exe");
+    std::fs::create_dir(&exe)?;
+    assert!(!has_manager_executable(tmp.path()));
+    std::fs::remove_dir(&exe)?;
+    std::os::unix::fs::symlink("/bin/sh", &exe)?;
+    assert!(!has_manager_executable(tmp.path()));
+    Ok(())
+}

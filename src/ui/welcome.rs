@@ -93,6 +93,19 @@ impl GameCard {
         }
     }
 
+    fn select_option(&mut self, option: &GameInstallOption) {
+        if let Some(index) = self.options.iter().position(|candidate| {
+            // A rescan may retain a portal grant in place of the same host path.
+            if self.kind == GameKind::Shadow {
+                shadow::host_path(candidate.path()) == shadow::host_path(option.path())
+            } else {
+                candidate == option
+            }
+        }) {
+            self.select(index);
+        }
+    }
+
     fn refresh(&mut self) {
         let accessible = self
             .selected_option()
@@ -179,11 +192,19 @@ pub enum WelcomeAction {
     ConfirmRestore(GameKind, PathBuf),
 }
 
+struct InstallPicker {
+    card: usize,
+    // Bind the dialog's labels to their original paths. The next scan can
+    // reorder the installation list while the dialog is open.
+    options: Vec<GameInstallOption>,
+    dialog: ChoiceDialog,
+}
+
 #[derive(Default)]
 pub struct WelcomeScreen {
     result: Option<DetectionResult>,
     cards: Vec<GameCard>,
-    install_picker: Option<(usize, ChoiceDialog)>,
+    install_picker: Option<InstallPicker>,
     /// The game in focus: its tile is large and its buttons show.
     selected: usize,
     /// Focus the selected game's main button on the next frame.
@@ -229,18 +250,8 @@ impl WelcomeScreen {
                 .unwrap_or(0);
         }
         for card in &mut self.cards {
-            if let Some(option) = previous.get(&card.kind)
-                && let Some(index) = card.options.iter().position(|candidate| {
-                    // Detection can retain a portal grant for a game also
-                    // reachable at its host path. Use the same identity here.
-                    if card.kind == GameKind::Shadow {
-                        shadow::host_path(candidate.path()) == shadow::host_path(option.path())
-                    } else {
-                        candidate == option
-                    }
-                })
-            {
-                card.select(index);
+            if let Some(option) = previous.get(&card.kind) {
+                card.select_option(option);
             }
         }
         self.result = Some(result);
@@ -255,12 +266,11 @@ impl WelcomeScreen {
     }
 
     pub fn show(&mut self, ui: &mut Ui, images: &mut ImageCache) -> Option<WelcomeAction> {
-        if let Some((card_index, picker)) = &mut self.install_picker {
-            match picker.show(ui.ctx()) {
+        if let Some(picker) = &mut self.install_picker {
+            match picker.dialog.show(ui.ctx()) {
                 Some(Answer::Button(option)) => {
-                    let card_index = *card_index;
+                    self.cards[picker.card].select_option(&picker.options[option]);
                     self.install_picker = None;
-                    self.cards[card_index].select(option);
                 }
                 Some(Answer::Dismissed) => self.install_picker = None,
                 None => {}
@@ -488,15 +498,16 @@ impl WelcomeScreen {
                 .iter()
                 .map(GameInstallOption::selector_label)
                 .collect();
-            self.install_picker = Some((
-                index,
-                ChoiceDialog::new(
+            self.install_picker = Some(InstallPicker {
+                card: index,
+                options: card.options.clone(),
+                dialog: ChoiceDialog::new(
                     "install-picker",
                     trf!("{game} Installation", game = card.kind.name()),
                     options,
                     Some(card.selected),
                 ),
-            ));
+            });
         }
         action
     }
@@ -1199,6 +1210,42 @@ mod tests {
             view.state().actions,
             [WelcomeAction::SetUp(game(GameKind::Shadow, data))]
         );
+    }
+
+    #[test]
+    fn shadow_picker_keeps_its_labels_bound_to_paths_during_a_rescan() {
+        let native = "/games/shadow";
+        let data = "/home/test/.var/app/io.github.foxworkshop.shadowrecomp/data";
+        let mut view = harness(Some(DetectionResult {
+            games: vec![game(GameKind::Shadow, native)],
+            ..Default::default()
+        }));
+        view.state_mut().screen.choose_shadow_folder(data.into());
+        view.run_steps(4);
+        view.get_by_label("Installation").click();
+        view.run_steps(4);
+        view.state_mut().screen.set_result(DetectionResult {
+            games: vec![game(GameKind::Shadow, data), game(GameKind::Shadow, native)],
+            ..Default::default()
+        });
+        view.run_steps(4);
+        view.get_by_label(&format!("✔  {data}")).click();
+        view.run_steps(4);
+        view.get_by_label("Set Up").click();
+        view.run_steps(4);
+        assert_eq!(
+            view.state().actions,
+            [WelcomeAction::SetUp(game(GameKind::Shadow, data))]
+        );
+    }
+
+    #[test]
+    fn shadow_picker_before_the_first_scan_does_not_create_a_stale_card() {
+        let mut screen = WelcomeScreen::default();
+        screen.choose_shadow_folder("/gone".into());
+        assert!(!screen.has_result());
+        screen.set_result(DetectionResult::default());
+        assert!(screen.card(GameKind::Shadow).selected_option().is_none());
     }
 
     #[test]

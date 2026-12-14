@@ -267,6 +267,10 @@ fn write_dotnet_zip_contents(root: &Path) {
             ("shared/Microsoft.NETCore.App", "System.Private.CoreLib.dll"),
             (
                 "shared/Microsoft.WindowsDesktop.App",
+                "PresentationCore.dll",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
                 "PresentationFramework.dll",
             ),
             (
@@ -274,7 +278,12 @@ fn write_dotnet_zip_contents(root: &Path) {
                 "System.Windows.Forms.dll",
             ),
         ] {
-            write_file(&root.join(dir).join(version).join(file), b"test DLL");
+            let content: &[u8] = match file {
+                "Microsoft.NETCore.App.deps.json" => br#"{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Core":{"runtime":{"System.Private.CoreLib.dll":{}},"native":{"coreclr.dll":{},"hostpolicy.dll":{}}}}}}"#,
+                "Microsoft.WindowsDesktop.App.deps.json" => br#"{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Desktop":{"runtime":{"PresentationCore.dll":{},"PresentationFramework.dll":{},"System.Windows.Forms.dll":{}},"native":{}}}}}"#,
+                _ => b"test DLL",
+            };
+            write_file(&root.join(dir).join(version).join(file), content);
         }
     }
 }

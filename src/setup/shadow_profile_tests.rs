@@ -412,7 +412,7 @@ proptest::proptest! {
             enabled_mods: entries.iter().map(|&i| names[usize::from(i)].to_owned()).collect(),
             mods_list: entries.iter().rev().map(|&i| names[usize::from(i)].to_owned()).collect(),
         };
-        let original = super::Original {
+        let mut original = super::Original {
             applied: None,
             previous_file: None,
             file: super::ProfileId { inode: 42, created: None },
@@ -422,8 +422,14 @@ proptest::proptest! {
         original.edit(&mut mods, Some(&["High-Res", "ui-fixes"]));
         proptest::prop_assert!(mods.enabled_mods.ends_with(&["High-Res".into(), "ui-fixes".into()]));
         original.edit(&mut mods, None);
-        proptest::prop_assert_eq!(mods.enabled_mods, original.mods.enabled_mods);
-        proptest::prop_assert_eq!(mods.mods_list, original.mods.mods_list);
+        proptest::prop_assert_eq!(&mods.enabled_mods, &original.mods.enabled_mods);
+        proptest::prop_assert_eq!(&mods.mods_list, &original.mods.mods_list);
+        let before=mods.clone();
+        original.remember(&super::Mods::default());
+        original.edit(&mut mods,Some(&[]));
+        original.edit(&mut mods,None);
+        proptest::prop_assert_eq!(mods.enabled_mods, before.enabled_mods);
+        proptest::prop_assert_eq!(mods.mods_list, before.mods_list);
     }
 
     #[test]
@@ -1195,12 +1201,20 @@ fn shadow_profile_preserves_a_manager_save_between_preparation_and_exchange() ->
         before: Some(fs::read(&path)?),
         after: Some(b"replacement".to_vec()),
     };
-    let prepared = tempfile::NamedTempFile::new_in(&dir)?;
-    fs::write(prepared.path(), b"replacement")?;
     fs::write(&path, b"manager save")?;
-    let result = edit.replace(prepared);
-    assert_eq!(fs::read(path)?, b"manager save");
-    assert!(result.is_err());
+    for bytes in [b"replacement".as_slice(), b"second manager save"] {
+        let prepared = tempfile::NamedTempFile::new_in(&dir)?;
+        let extra = prepared.path().to_owned();
+        fs::write(&extra, bytes)?;
+        let result = edit.replace(prepared);
+        assert_eq!(fs::read(&path)?, b"manager save");
+        assert!(result.is_err());
+        if bytes == b"replacement" {
+            assert!(!extra.exists());
+        } else {
+            assert_eq!(fs::read(extra)?, bytes);
+        }
+    }
     Ok(())
 }
 
@@ -1287,5 +1301,24 @@ fn shadow_profile_replacement_mod_does_not_inherit_a_personal_mod_activation() -
     assert!(restore(game.path())?);
     assert_eq!(native_profile(&dir)?["EnabledMods"], json!(["User"]));
     assert_eq!(native_profile(&dir)?["ModsList"], json!(["User"]));
+    Ok(())
+}
+
+#[test]
+fn shadow_profile_keeps_priority_when_a_personal_mod_is_temporarily_disabled() -> Result<()> {
+    for extra in [false, true] {
+        let (game, dir) = game_with_profiles()?;
+        let profile = dir.join("Default.json");
+        let first =
+            json!({"EnabledMods":["User","reloaded"],"ModsList":["User","reloaded","High-Res"]});
+        fs::write(&profile, first.to_string())?;
+        apply(game.path(), &[], CATALOG)?;
+        fs::write(&profile, r#"{"EnabledMods":[],"ModsList":[]}"#)?;
+        let catalog: &[&str] = if extra { &["SFX Overhaul"] } else { CATALOG };
+        apply(game.path(), &[], catalog)?;
+        fs::write(&profile, r#"{"EnabledMods":["User"],"ModsList":["User"]}"#)?;
+        assert!(restore(game.path())?);
+        assert_eq!(native_profile(&dir)?, first);
+    }
     Ok(())
 }

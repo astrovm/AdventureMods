@@ -82,9 +82,11 @@ The native and Flatpak games have separate shortcuts. Before moving the game to 
 
 Adventure Mods leaves manual mods and their activation alone. If a manual mod uses a folder needed by the selection, deselect the mod in Adventure Mods or move the manual copy out of `mods` first. If an enabled manual mod conflicts with setup or restore, disable it in SA Mod Manager and try again.
 
-Updates keep your settings, saves and added files. If a new release would overwrite a personal file, setup stops and shows the file name. Move that file outside the mod folder and try again. If game assets are missing, reconnect to the internet and run setup to repair the mod.
+Close Shadow Recompiled and SA Mod Manager before changing mods. Updates keep your settings, saves and added files. If a new release would overwrite a personal file, setup stops and shows the file name. Move that file outside the mod folder and try again. If a save changes during an update, check the extra copy at the path shown in the warning before you retry.
 
-Close SA Mod Manager before changing the selection in Adventure Mods. **Restore** returns the catalog mods to their previous state in each profile you changed. It keeps personal mods, downloads, the manager and its Steam shortcut. The native executable stays in place.
+To repair missing mod files or an incomplete .NET installation, reconnect to the internet and run setup again. If a newer .NET host blocks the manager from starting, repair the version shown in the error first.
+
+**Restore** returns the catalog mods to their previous state in each profile you changed. It keeps personal mods, downloads, the manager and its Steam shortcut. The native executable stays in place.
 
 ## Features
 

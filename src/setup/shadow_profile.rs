@@ -109,6 +109,26 @@ struct Original {
 }
 
 impl Original {
+    // Freeze the positions of already managed names, even if a personal mod
+    // was disabled between setups. Fill the remaining slots from the current
+    // lists before recording newly managed names. An empty slot reserves a
+    // position only in the backup and can never match a catalog entry.
+    fn remember(&mut self, current: &Mods) {
+        for (saved, now) in [
+            (&mut self.mods.enabled_mods, &current.enabled_mods),
+            (&mut self.mods.mods_list, &current.mods_list),
+        ] {
+            let mut untracked = now.iter().filter(|name| !self.catalog.contains(*name));
+            for slot in saved
+                .iter_mut()
+                .filter(|name| !self.catalog.contains(*name))
+            {
+                *slot = untracked.next().cloned().unwrap_or_default();
+            }
+            saved.extend(untracked.cloned());
+        }
+    }
+
     // Keep changes made in the manager since setup, including the order of user mods.
     fn edit(&self, current: &mut Mods, selected: Option<&[&str]>) {
         for (list, original) in [
@@ -643,9 +663,7 @@ fn update(game: &Path, handle: &File, selected: &[&str], catalog: Option<&[&str]
         .retain(|name| super::common::can_manage_shadow_mod(&mods, name));
     // For newly managed folders, record activation as of this setup. An
     // unrelated personal mod could have used the same name on an earlier run.
-    let mut baseline = profile.mods.clone();
-    original.edit(&mut baseline, None);
-    original.mods = baseline;
+    original.remember(&profile.mods);
     original.catalog.extend(
         catalog
             .iter()

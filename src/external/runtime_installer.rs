@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -43,18 +44,68 @@ const FRAMEWORKS: [(&str, &[&str]); 3] = [
         &[
             "Microsoft.WindowsDesktop.App.deps.json",
             "Microsoft.WindowsDesktop.App.runtimeconfig.json",
+            "PresentationCore.dll",
             "PresentationFramework.dll",
             "System.Windows.Forms.dll",
         ],
     ),
 ];
 
+#[derive(serde::Deserialize)]
+struct Dependencies {
+    #[serde(rename = "runtimeTarget")]
+    target: RuntimeTarget,
+    targets: BTreeMap<String, BTreeMap<String, RuntimePackage>>,
+}
+
+#[derive(serde::Deserialize)]
+struct RuntimeTarget {
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RuntimePackage {
+    runtime: BTreeMap<String, serde::de::IgnoredAny>,
+    native: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+fn usable_file(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+}
+
+// Both Microsoft packages list their runtime and native binaries in the
+// active target. Resource translations use separate, optional subfolders.
+fn dependencies_ready(path: &Path, bytes: &[u8], required: &[&str]) -> bool {
+    let Ok(deps) = serde_json::from_slice::<Dependencies>(bytes) else {
+        return false;
+    };
+    let Some(packages) = deps.targets.get(&deps.target.name) else {
+        return false;
+    };
+    let names: std::collections::BTreeSet<_> = packages
+        .values()
+        .flat_map(|pkg| pkg.runtime.keys().chain(pkg.native.keys()))
+        .map(String::as_str)
+        .collect();
+    required
+        .iter()
+        .filter(|file| file.ends_with(".dll"))
+        .all(|file| names.contains(*file))
+        && names.iter().all(|name| {
+            Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+                && usable_file(&path.join(name))
+        })
+}
+
 fn framework_ready(path: &Path, files: &[&str]) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir())
-        && files.iter().all(|file| {
-            path.join(file)
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && m.len() != 0)
+        && files.iter().all(|name| {
+            let file = path.join(name);
+            usable_file(&file)
+                && (!name.ends_with(".deps.json")
+                    || std::fs::read(&file)
+                        .is_ok_and(|bytes| dependencies_ready(path, &bytes, files)))
         })
 }
 
@@ -302,12 +353,14 @@ fn install_from_staging(prefix: &Path, installer_dir: &Path) -> Result<()> {
     for major in dotnet_majors_to_install(prefix, latest)? {
         tracing::info!("Installing the latest .NET Desktop Runtime {major}...");
         install_dotnet_major(major, installer_dir, &dotnet_dir(prefix))?;
-        anyhow::ensure!(
-            !missing_dotnet_majors(prefix).contains(&major),
-            "The .NET Desktop Runtime {major} installation is incomplete"
-        );
-        tracing::info!(".NET Desktop Runtime {major} installed");
     }
+    // The newer host installed by the second package can supersede an
+    // incomplete preview. Judge the active host only after both installs.
+    let missing = missing_dotnet_majors(prefix);
+    anyhow::ensure!(
+        missing.is_empty(),
+        "The .NET Desktop Runtime installation is incomplete for {missing:?}"
+    );
     Ok(())
 }
 
@@ -411,9 +464,11 @@ fn move_if_new(from: &Path, to: &Path) -> Result<()> {
             let meta = existing?;
             meta.is_file()
                 && meta.len() == 0
-                && FRAMEWORKS
+                && (to.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("exe")
+                }) || FRAMEWORKS
                     .iter()
-                    .any(|(_, files)| files.iter().any(|file| to.ends_with(file)))
+                    .any(|(_, files)| files.iter().any(|file| to.ends_with(file))))
                 && !meta.permissions().readonly()
         }
     };
@@ -436,7 +491,21 @@ mod tests {
             let path = dotnet.join(dir).join(version);
             std::fs::create_dir_all(&path)?;
             for file in files {
-                std::fs::write(path.join(file), b"test DLL")?;
+                if file.ends_with(".deps.json") {
+                    let runtime = files
+                        .iter()
+                        .filter(|name| name.ends_with(".dll"))
+                        .map(|&name| (name, serde_json::json!({})))
+                        .collect::<BTreeMap<_, _>>();
+                    let deps = serde_json::json!({
+                        "runtimeTarget":{"name":"win-x64"},
+                        "targets":{"win-x64":{"Framework":{"runtime":runtime, "native":{"Other.dll":{}}}}}
+                    });
+                    std::fs::write(path.join(file), deps.to_string())?;
+                    std::fs::write(path.join("Other.dll"), b"test DLL")?;
+                } else {
+                    std::fs::write(path.join(file), b"test DLL")?;
+                }
             }
         }
         Ok(())
@@ -459,13 +528,14 @@ mod tests {
         for (folder, files) in FRAMEWORKS {
             for name in files {
                 let path = dotnet.join(folder).join("10.0.4").join(name);
+                let original = fs::read(&path)?;
                 fs::write(&path, [])?;
                 assert!(!is_dotnet_installed(prefix), "empty {name}");
                 fs::remove_file(&path)?;
                 std::os::unix::fs::symlink(dir.path(), &path)?;
                 assert!(!is_dotnet_installed(prefix), "symlinked {name}");
                 fs::remove_file(&path)?;
-                fs::write(&path, b"valid")?;
+                fs::write(&path, original)?;
                 assert!(is_dotnet_installed(prefix));
             }
         }
@@ -537,7 +607,6 @@ mod tests {
                 .join(framework)
                 .join("8.0.5")
                 .join(format!("{framework}.deps.json"));
-            fs::write(&manifest, "{}")?;
             assert!(is_dotnet_installed(prefix));
             fs::remove_file(&manifest)?;
             assert_eq!(missing_dotnet_majors(prefix), [8]);
@@ -594,6 +663,156 @@ mod tests {
         assert_eq!(missing_dotnet_majors(prefix), [10]);
         add_runtime(prefix, "10.0.4");
         assert!(is_dotnet_installed(prefix));
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_checks_only_safe_files_of_the_active_target() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("runtime");
+        fs::create_dir(&dir)?;
+        let required = &["core.dll", "core.deps.json"];
+        let check = |doc: &serde_json::Value| {
+            dependencies_ready(&dir, doc.to_string().as_bytes(), required)
+        };
+        let mut manifest = serde_json::json!({
+            "runtimeTarget":{"name":"active"},
+            "targets":{
+                "other":{"Package":{"runtime":{"missing.dll":{}},"native":{}}},
+                "active":{"Package":{"runtime":{"core.dll":{}},"native":{"other.dll":{}}}}
+            }
+        });
+        assert!(!dependencies_ready(&dir, b"truncated", required));
+        assert!(!check(&manifest));
+        fs::write(dir.join("core.dll"), b"core")?;
+        assert!(!check(&manifest));
+        fs::write(dir.join("other.dll"), b"native")?;
+        assert!(check(&manifest));
+        manifest["runtimeTarget"]["name"] = serde_json::json!("absent");
+        assert!(!check(&manifest));
+        manifest["runtimeTarget"]["name"] = serde_json::json!("active");
+        manifest["targets"]["active"]["Package"]["runtime"] = serde_json::json!({});
+        assert!(!check(&manifest));
+        fs::write(tmp.path().join("elsewhere.dll"), b"not part of the package")?;
+        manifest["targets"]["active"]["Package"]["runtime"] =
+            serde_json::json!({"core.dll":{},"../elsewhere.dll":{}});
+        assert!(!check(&manifest));
+        Ok(())
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn shadow_runtime_does_not_resolve_nested_or_absolute_dependencies(
+            segments in proptest::collection::vec(
+                proptest::sample::select(vec!["", ".", "..", "nested"]), 1..9
+            )
+        ) {
+            let tmp = tempfile::tempdir().expect("temporary .NET folder");
+            let path = tmp.path().join("host");
+            std::fs::create_dir_all(path.join("nested")).expect("test folder");
+            for dir in [path.as_path(), &path.join("nested"), tmp.path()] {
+                std::fs::write(dir.join("library.dll"), "present").expect("test DLL");
+            }
+            let entry=format!("{}/library.dll",segments.join("/"));
+            let data=serde_json::json!({
+                "runtimeTarget":{"name":"active"},
+                "targets":{"active":{"Package":{"runtime":{"library.dll":{}},"native":{(entry):{}}}}}
+            });
+            proptest::prop_assert!(!dependencies_ready(&path, data.to_string().as_bytes(), &["library.dll"]));
+        }
+    }
+
+    #[test]
+    fn shadow_runtime_repairs_each_binary_named_in_the_package() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let prefix = tmp.path();
+        let dotnet = dotnet_dir(prefix);
+        let staged = prefix.join("staging");
+        add_runtime(prefix, "10.0.5");
+        for root in [&dotnet, &staged] {
+            write_test_frameworks(root, "8.0.5")?;
+            let path = root.join("shared/Microsoft.NETCore.App/8.0.5");
+            let file = path.join("Microsoft.NETCore.App.deps.json");
+            let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+            data["targets"]["win-x64"]["Framework"]["native"]["createdump.exe"] =
+                serde_json::json!({});
+            fs::write(file, data.to_string())?;
+            fs::write(path.join("createdump.exe"), b"tool")?;
+        }
+        let base = dotnet.join("shared/Microsoft.NETCore.App/8.0.5");
+        assert!(is_dotnet_installed(prefix));
+        fs::write(base.join("Other.dll"), [])?;
+        assert!(!is_dotnet_installed(prefix));
+        fs::write(base.join("createdump.exe"), [])?;
+        move_dotnet_into_place(&staged, &dotnet)?;
+        assert!(is_dotnet_installed(prefix));
+        assert_eq!(fs::read(base.join("createdump.exe"))?, b"tool");
+        assert_eq!(fs::read(base.join("Other.dll"))?, b"test DLL");
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_repairs_the_other_empty_desktop_dlls_in_a_damaged_patch() -> Result<()> {
+        use std::fs;
+        for also_missing in [true, false] {
+            let tmp = tempfile::tempdir()?;
+            let dotnet = dotnet_dir(tmp.path());
+            let staged = tmp.path().join("staged");
+            for root in [&dotnet, &staged] {
+                write_test_frameworks(root, "8.0.5")?;
+                fs::write(
+                    root.join("shared/Microsoft.WindowsDesktop.App/8.0.5/PresentationCore.dll"),
+                    b"valid",
+                )?;
+            }
+            let desktop = dotnet.join("shared/Microsoft.WindowsDesktop.App/8.0.5");
+            if also_missing {
+                fs::remove_file(desktop.join("PresentationFramework.dll"))?;
+            }
+            fs::write(desktop.join("PresentationCore.dll"), [])?;
+            move_dotnet_into_place(&staged, &dotnet)?;
+            assert_eq!(fs::read(desktop.join("PresentationCore.dll"))?, b"valid");
+            assert!(desktop.join("PresentationFramework.dll").is_file());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_finishes_both_majors_before_judging_a_lower_preview() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let (game, compat) = fake_sa2_install(tmp.path());
+        let prefix = compat.join("pfx");
+        let host = dotnet_dir(&prefix).join("host/fxr");
+        fs::create_dir_all(&host)?;
+        assert_eq!(broken_host(&dotnet_dir(&prefix)), None);
+        fs::create_dir_all(host.join("8.0.6-preview.1"))?;
+        let _lock = crate::test_env::lock();
+        serve_dotnet_zips(tmp.path(), |_, major| format!("{major}.0.5"));
+        let result = install_runtimes(&game, 213610);
+        clear_dotnet_overrides();
+        result?;
+        assert!(is_dotnet_installed(&prefix));
+        assert!(host.join("10.0.5/hostfxr.dll").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_does_not_replace_a_file_after_a_metadata_error() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let from = tmp.path().join("download");
+        std::fs::write(&from, "not a folder")?;
+        let result = move_if_new(&from, &from.join("hostfxr.dll"));
+        assert_eq!(
+            result
+                .expect_err("non-directory")
+                .downcast::<std::io::Error>()?
+                .kind(),
+            std::io::ErrorKind::NotADirectory
+        );
+        assert_eq!(std::fs::read(&from)?, b"not a folder");
         Ok(())
     }
 
@@ -800,13 +1019,15 @@ case "$archive" in
                     Microsoft.NETCore.App.deps.json Microsoft.NETCore.App.runtimeconfig.json; do
             echo "$version" > "$dest/shared/Microsoft.NETCore.App/$version/$file"
         done
+        echo '{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Core":{"runtime":{"System.Private.CoreLib.dll":{}},"native":{"coreclr.dll":{},"hostpolicy.dll":{}}}}}}' > "$dest/shared/Microsoft.NETCore.App/$version/Microsoft.NETCore.App.deps.json"
         echo "$version" > "$dest/dotnet.exe" ;;
     */windowsdesktop-runtime-*)
         mkdir -p "$dest/shared/Microsoft.WindowsDesktop.App/$version"
-        for file in PresentationFramework.dll System.Windows.Forms.dll \
+        for file in PresentationCore.dll PresentationFramework.dll System.Windows.Forms.dll \
                     Microsoft.WindowsDesktop.App.deps.json Microsoft.WindowsDesktop.App.runtimeconfig.json; do
             echo "$version" > "$dest/shared/Microsoft.WindowsDesktop.App/$version/$file"
-        done ;;
+        done
+        echo '{"runtimeTarget":{"name":"win-x64"},"targets":{"win-x64":{"Desktop":{"runtime":{"PresentationCore.dll":{},"PresentationFramework.dll":{},"System.Windows.Forms.dll":{}},"native":{}}}}}' > "$dest/shared/Microsoft.WindowsDesktop.App/$version/Microsoft.WindowsDesktop.App.deps.json" ;;
 esac
 "#,
         )
