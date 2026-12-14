@@ -164,7 +164,7 @@ pub struct AdventureModsApp {
     toasts: Vec<Toast>,
     dialog: Option<Dialog>,
     restoring: Option<(GameKind, Receiver<anyhow::Result<RestoreReport>>)>,
-    launch_errors: (mpsc::Sender<PathBuf>, Receiver<PathBuf>),
+    launch_error: Option<Receiver<PathBuf>>,
     granting: Option<(FolderRequest, Receiver<Option<PathBuf>>)>,
     images: Option<ImageCache>,
     gamepad: Option<Gamepad>,
@@ -194,7 +194,7 @@ impl AdventureModsApp {
             toasts: Vec::new(),
             dialog: None,
             restoring: None,
-            launch_errors: mpsc::channel(),
+            launch_error: None,
             granting: None,
             images: None,
             gamepad: None,
@@ -433,6 +433,7 @@ impl AdventureModsApp {
 
     fn close_setup(&mut self) {
         self.setup = None;
+        self.launch_error = None;
         self.welcome.focus_first();
         // Setup changes what each game card shows.
         self.detect_games();
@@ -480,9 +481,11 @@ impl AdventureModsApp {
                 SetupEvent::OpenUri(uri) => (self.services.open_uri)(&uri),
                 SetupEvent::OpenManager(root, id) => {
                     // Steam can keep the command alive for its entire session.
-                    // Wait off the UI thread and wake it if the launcher fails.
+                    // Only the latest attempt can report an error on this screen.
+                    self.status = None;
+                    let (errors, result) = mpsc::channel();
+                    self.launch_error = Some(result);
                     let launch = self.services.open_manager;
-                    let errors = self.launch_errors.0.clone();
                     let ctx = ctx.clone();
                     std::thread::spawn(move || {
                         if let Err(err) = launch(&root, id) {
@@ -534,7 +537,10 @@ impl AdventureModsApp {
             }
         }
         self.handle_setup_events(ctx);
-        while let Ok(root) = self.launch_errors.1.try_recv() {
+        if let Some(errors) = &self.launch_error
+            && let Ok(root) = errors.try_recv()
+        {
+            self.launch_error = None;
             self.show_status(
                 trf!(
                     "Open SA Mod Manager from the Steam library at {path}.",

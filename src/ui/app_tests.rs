@@ -1549,6 +1549,7 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
     view.state_mut()
         .folder_chosen(&FolderRequest::ShadowSteam, Some(steam.clone()));
     let setup = view.state_mut().setup.as_mut().expect("setup");
+    assert_eq!(setup.steam_root(), Some(steam.as_path()));
     assert_eq!(setup.pad_next_label(), Some("Continue"));
     view.run_steps(3);
     press(&mut view, "Continue");
@@ -1565,10 +1566,8 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
         std::fs::read_to_string(steam.join("opened")).is_ok_and(|id| !id.is_empty())
     });
     assert!(fixture.opened.borrow().is_empty());
-    assert_eq!(
-        std::fs::read_to_string(steam.join("opened"))?,
-        shadow::launch_id(&game)?.to_string()
-    );
+    let expected = shadow::launch_id(&game)?.to_string();
+    assert_eq!(std::fs::read_to_string(steam.join("opened"))?, expected);
     view.state_mut().services.open_manager = |_, _| Err(std::io::Error::other("unavailable"));
     press(&mut view, "Open Manager");
     run_until(&mut view, "launcher error", |app| app.status.is_some());
@@ -1578,6 +1577,26 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
             .as_ref()
             .is_some_and(|(text, error)| *error && text.contains("Selected Steam"))
     );
+    view.state_mut().services.open_manager =
+        |root, id| std::fs::write(root.join("retried"), id.to_string());
+    let (previous, error) = mpsc::channel();
+    view.state_mut().launch_error = Some(error);
+    press(&mut view, "Open Manager");
+    run_until(&mut view, "manager retry", |_| {
+        std::fs::read_to_string(steam.join("retried")).is_ok_and(|id| id == expected)
+    });
+    assert!(
+        view.state().status.is_none(),
+        "stale launcher error after retry"
+    );
+    assert!(previous.send(steam.clone()).is_err(), "superseded launch");
+
+    let (pending, error) = mpsc::channel();
+    view.state_mut().launch_error = Some(error);
+    press(&mut view, "Done");
+    assert!(pending.send(steam).is_err(), "launch from a closed setup");
+    run_until(&mut view, "rescan after setup", scanned);
+    assert!(view.state().status.is_none());
     Ok(())
 }
 
