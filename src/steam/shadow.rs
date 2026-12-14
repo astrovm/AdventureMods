@@ -17,9 +17,26 @@ const MANAGER_DIR: &str = ".adventure-mods/manager";
 
 /// Steam and Wine need the host path, even when Adventure Mods sees a portal grant.
 pub(crate) fn host_path(path: &Path) -> PathBuf {
-    // Resolve an open directory descriptor back to its portal location first.
+    if let Some(host) = pinned_portal_host(path) {
+        return host;
+    }
     let canonical = library::try_canonicalize(path);
     library::portal_host_path(&canonical).unwrap_or(canonical)
+}
+
+// The document portal can expire a directory entry during a download. Linux
+// then adds " (deleted)" to readlink, so canonicalization fails even though
+// the open directory still provides its host path and accepts writes.
+fn pinned_portal_host(path: &Path) -> Option<PathBuf> {
+    let descriptors = PathBuf::from(format!("/proc/{}/fd", std::process::id()));
+    let mut suffix = path.strip_prefix(&descriptors).ok()?.components();
+    let root = descriptors.join(suffix.next()?);
+    if !library::has_document_ancestor(&root.read_link().ok()?) {
+        return None;
+    }
+    let mut host = library::document_portal_host_path(&root)?;
+    host.extend(suffix);
+    Some(host)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

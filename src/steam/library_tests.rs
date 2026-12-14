@@ -2015,6 +2015,41 @@ fn shadow_is_checked_outside_the_steam_store_scan() -> anyhow::Result<()> {
 }
 
 #[test]
+fn shadow_keeps_the_exported_path_when_the_portal_expires_a_directory_entry() -> anyhow::Result<()>
+{
+    use crate::setup::GameRoot;
+    use crate::steam::shadow;
+
+    let tmp = tempfile::tempdir()?;
+    let grant = tmp.path().join("run/user/1000/doc/token/Shadow Recompiled");
+    let host = tmp.path().join("Games/Shadow Recompiled");
+    std::fs::create_dir_all(&grant)?;
+    set_host_path_xattr(&grant, &host);
+    let game = Game::new(GameKind::Shadow, grant.clone());
+    let root = GameRoot::open(&game)?;
+    let expected = shadow::launch_id(&grant)?;
+    // The real portal drops its directory entry while the open descriptor
+    // still has its identity and exported path. Simulate the kernel's
+    // "(deleted)" readlink result without depending on a FUSE session.
+    std::fs::remove_dir(&grant)?;
+    assert!(root.path().canonicalize().is_err());
+    assert_eq!(shadow::host_path(root.path()), host);
+    assert_eq!(shadow::launch_id(root.path())?, expected);
+    assert_eq!(
+        shadow::host_path(&root.path().join("mods/.staged")),
+        host.join("mods/.staged")
+    );
+
+    // An unrelated native directory's user attributes are not portal grants.
+    let native = tmp.path().join("native");
+    std::fs::create_dir(&native)?;
+    set_host_path_xattr(&native, &host);
+    let native_root = GameRoot::open(&Game::new(GameKind::Shadow, native.clone()))?;
+    assert_eq!(shadow::host_path(native_root.path()), native);
+    Ok(())
+}
+
+#[test]
 fn shadow_uses_the_granted_steam_client_and_host_game_path() -> anyhow::Result<()> {
     use crate::setup::{config, shadow_profile};
     use crate::steam::shadow;

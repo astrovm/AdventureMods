@@ -105,15 +105,15 @@ pub(crate) fn resolve_document_portal_path(
     None
 }
 
+pub(crate) fn has_document_ancestor(path: &Path) -> bool {
+    path.ancestors()
+        .any(|dir| dir.file_name().is_some_and(|name| name == "doc"))
+}
+
 /// Where a path inside the document portal, like a library granted through
 /// the file chooser, really is, to show the user.
 pub(crate) fn portal_host_path(path: &Path) -> Option<PathBuf> {
-    // Only the portal's folders carry the attribute, so other paths skip the
-    // lookups.
-    if !path
-        .ancestors()
-        .any(|dir| dir.file_name().is_some_and(|name| name == "doc"))
-    {
+    if !has_document_ancestor(path) {
         return None;
     }
     path.ancestors().find_map(|dir| {
