@@ -1568,6 +1568,41 @@ fn prefetched_archives_install_without_downloading_again() {
 }
 
 #[test]
+fn shadow_drops_abandoned_downloads_before_reusing_a_directory_descriptor() -> Result<()> {
+    use crate::external::test_http::{Reply, serve};
+    use crate::setup::GameRoot;
+
+    let _guard = crate::test_env::lock();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let (base, _) = serve(|_| Reply::ok("download"));
+    let url = Box::leak(format!("{base}/prefetch.7z").into_boxed_str());
+    let entry = update_test_mod(url);
+    let temp = tempfile::tempdir()?;
+    let open = |name: &str| -> Result<GameRoot> {
+        let path = temp.path().join(name);
+        std::fs::create_dir(&path)?;
+        GameRoot::open(&Game::new(GameKind::Shadow, path))
+    };
+    let a = open("native")?;
+    let b = open("flatpak")?;
+    let worker = a.clone();
+    let old_key = a.path().to_owned();
+    drop(a);
+    prefetch_mod_archive(worker.path(), &entry, None)?;
+    prefetch_mod_archive(b.path(), &entry, None)?;
+    drop(worker);
+
+    // The next installation can receive exactly this /proc path. Its
+    // prefetch may skip the download because the mod is already current.
+    let abandoned = take_prefetched_archive(&old_key, &entry);
+    let active = take_prefetched_archive(b.path(), &entry);
+    std::fs::remove_file(cached_archive_path(url))?;
+    assert!(abandoned.is_none());
+    assert_eq!(active.map(|(source, _)| source), Some(url.to_owned()));
+    Ok(())
+}
+
+#[test]
 fn install_uses_the_prefetched_archive_without_asking_gamebanana_again() {
     use crate::external::test_http::{Reply, serve};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

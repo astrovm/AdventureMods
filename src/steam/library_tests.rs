@@ -2103,7 +2103,7 @@ fn shadow_uses_the_granted_steam_client_and_host_game_path() -> anyhow::Result<(
     assert!(!vdf.contains("doc/token"));
     assert_eq!(shadow::launch_id(&portal)?, shadow::launch_id(&host)?);
     config::write_manager_json(&portal, GameKind::Shadow)?;
-    shadow_profile::apply(&portal, &[], &[])?;
+    shadow_profile::apply(root.path(), &[], &[])?;
     let read = |file: &str| -> anyhow::Result<serde_json::Value> {
         Ok(serde_json::from_slice(&fs::read(portal.join(file))?)?)
     };
