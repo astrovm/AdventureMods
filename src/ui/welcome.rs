@@ -13,6 +13,7 @@ use crate::path_display::display_path;
 use crate::setup::restore;
 use crate::steam::game::{Game, GameKind};
 use crate::steam::library::{self, DetectionResult, InaccessibleGame};
+use crate::steam::shadow;
 use crate::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +112,7 @@ impl GameCard {
     /// buttons don't already say.
     fn note(&self) -> Option<&'static str> {
         match self.selected_option() {
-            None if self.kind == GameKind::Shadow => Some(crate::steam::shadow::folder_hint()),
+            None if self.kind == GameKind::Shadow => Some(shadow::folder_hint()),
             None if self.steam_blocked => None,
             None => Some(tr!("Install it in Steam, then scan again.")),
             Some(GameInstallOption::Detected(_)) if self.steam_repair => Some(tr!(
@@ -217,10 +218,15 @@ impl WelcomeScreen {
         }
         for card in &mut self.cards {
             if let Some(option) = previous.get(&card.kind)
-                && let Some(index) = card
-                    .options
-                    .iter()
-                    .position(|candidate| candidate == option)
+                && let Some(index) = card.options.iter().position(|candidate| {
+                    // Detection can retain a portal grant for a game also
+                    // reachable at its host path. Use the same identity here.
+                    if card.kind == GameKind::Shadow {
+                        shadow::host_path(candidate.path()) == shadow::host_path(option.path())
+                    } else {
+                        candidate == option
+                    }
+                })
             {
                 card.select(index);
             }
@@ -410,7 +416,7 @@ impl WelcomeScreen {
             ui.allocate_ui(Vec2::new(ui.available_width().min(520.0), 0.0), |ui| {
                 // The row truncates long paths. The picker still shows each full path.
                 let label = option.selector_label();
-                let summary = if Path::new(&label).ends_with(crate::steam::shadow::FLATPAK_DATA) {
+                let summary = if Path::new(&label).ends_with(shadow::FLATPAK_DATA) {
                     "Flatpak"
                 } else {
                     &label

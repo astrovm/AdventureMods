@@ -2970,8 +2970,41 @@ fn shadow_only_reuses_an_existing_manager_after_registration_from_the_same_sourc
         manager
     );
     assert_eq!(fs::read(game.join("ShadowRecomp"))?, b"\x7fELF");
+    fs::write(&exe, [])?;
+    install()?;
+    assert_eq!(count(), 4);
+    assert_eq!(fs::read(&exe)?, b"official");
     set_var(tool, old_tool);
     set_var(url, old_url);
+    Ok(())
+}
+
+#[test]
+fn shadow_empty_manager_release_keeps_the_working_executable() -> Result<()> {
+    use crate::external::test_http::{Reply, serve};
+    use crate::test_env::set_var;
+    use std::fs;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _guard = crate::test_env::lock();
+    let (base, _) = serve(|_| Reply::ok("zip"));
+    let tmp = tempfile::tempdir()?;
+    let exe = tmp.path().join("SAModManager.exe");
+    fs::write(&exe, "previous")?;
+    let tool = "ADVENTURE_MODS_7ZZ";
+    let old = std::env::var_os(tool);
+    let extractor = manager_extractor(tmp.path())?;
+    fs::write(
+        &extractor,
+        fs::read_to_string(&extractor)?.replace(
+            "cp \"$archive\" \"$dest/SAModManager.exe\"",
+            ": > \"$dest/SAModManager.exe\"",
+        ),
+    )?;
+    set_var(tool, Some(&extractor));
+    let result = install_manager_release(tmp.path(), &base, None);
+    set_var(tool, old);
+    assert!(result.is_err());
+    assert_eq!(fs::read(exe)?, b"previous");
     Ok(())
 }
 

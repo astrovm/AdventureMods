@@ -228,6 +228,22 @@ fn cancelling_without_a_worker_does_not_start_work() {
     assert!(!dir.path().join("installed.txt").exists());
 }
 
+pub(crate) fn completed_shadow_download(path: &Path) -> anyhow::Result<SetupFlow> {
+    let mut setup = flow(GameKind::Shadow, path, work());
+    setup.current = setup.steps.len() - 2;
+    assert_eq!(setup.step().map(|step| step.id), Some(StepId::DownloadMods));
+    let (sender, result) = mpsc::channel();
+    let (_progress_sender, progress) = async_channel::bounded(1);
+    setup.task = Some(RunningTask {
+        cancel: Arc::new(AtomicBool::new(false)),
+        result,
+        progress,
+        samples: Arc::new(ProgressSamples::default()),
+    });
+    sender.send(Ok(()))?;
+    Ok(setup)
+}
+
 #[test]
 fn worker_errors_are_reported_without_an_install_view() -> anyhow::Result<()> {
     let dir = game_dir(&[]);

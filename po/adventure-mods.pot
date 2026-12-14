@@ -851,6 +851,16 @@ msgstr ""
 msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr ""
 
+#: src/setup/shadow_mods.rs
+#, rust-format
+msgid "The update conflicts with {path}. Move your file or deselect this mod."
+msgstr ""
+
+#: src/setup/shadow_mods.rs
+#, rust-format
+msgid "The mod changed during setup. Close the game and check the extra copy in {path} before trying again."
+msgstr ""
+
 #: src/setup/shadow_profile.rs
 msgid "Multiple profiles match after the move. Restore the selection in the original game folder first."
 msgstr ""

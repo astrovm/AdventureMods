@@ -856,6 +856,16 @@ msgstr "Mantiene la giocabilità originale e migliora la grafica, l’interfacci
 msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr "{first} e {second} sostituiscono gli stessi file. Scegline uno o usa un preset."
 
+#: src/setup/shadow_mods.rs
+#, rust-format
+msgid "The update conflicts with {path}. Move your file or deselect this mod."
+msgstr "L’aggiornamento è in conflitto con {path}. Sposta il file o deseleziona questa mod."
+
+#: src/setup/shadow_mods.rs
+#, rust-format
+msgid "The mod changed during setup. Close the game and check the extra copy in {path} before trying again."
+msgstr "La mod è cambiata durante la configurazione. Chiudi il gioco e controlla la copia aggiuntiva in {path} prima di riprovare."
+
 #: src/setup/shadow_profile.rs
 msgid "Multiple profiles match after the move. Restore the selection in the original game folder first."
 msgstr "Più profili corrispondono dopo lo spostamento. Ripristina prima la selezione nella cartella originale del gioco."

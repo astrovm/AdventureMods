@@ -493,10 +493,16 @@ fn blocked_prefix_components_and_wrong_game_reject_an_install_before_download() 
     fs::write(initial.prefix.join("pfx"), b"personal")?;
     assert!(check_setup(&game, roots).is_err());
     assert_eq!(fs::read(initial.prefix.join("pfx"))?, b"personal");
-    assert!(folder_hint().contains("contains ShadowRecomp"));
     assert!(setup_message().contains("Proton 10.0"));
     assert!(finish_message().contains("SA Mod Manager"));
     Ok(())
+}
+
+#[test]
+fn folder_hint_explains_both_installations_in_the_same_picker() {
+    let hint = folder_hint();
+    assert!(hint.contains("folder with ShadowRecomp"));
+    assert!(hint.contains("For Flatpak, choose the “data” folder"));
 }
 
 #[test]

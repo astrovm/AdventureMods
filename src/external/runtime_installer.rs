@@ -91,16 +91,25 @@ fn parse_dotnet_version(text: &str) -> Option<DotnetVersion> {
 fn installed_dotnet_versions(prefix: &Path) -> Vec<DotnetVersion> {
     let dotnet = dotnet_dir(prefix);
     let mut newest = std::collections::BTreeMap::new();
-    for (dir, _) in FRAMEWORKS {
+    for (dir, files) in FRAMEWORKS {
         let Ok(entries) = std::fs::read_dir(dotnet.join(dir)) else {
             return Vec::new();
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if let Some(version) = name.to_str().and_then(parse_dotnet_version) {
-                let current = newest.entry(version.0).or_insert(version);
-                *current = (*current).max(version);
+            let Some(version) = name.to_str().and_then(parse_dotnet_version) else {
+                continue;
+            };
+            // Applications prefer release frameworks, even when a newer
+            // preview is present. The native host loads the newest fxr
+            // first, including previews, so a broken newer fxr still blocks it.
+            if name.as_encoded_bytes().contains(&b'-')
+                && (dir != "host/fxr" || framework_ready(&entry.path(), files))
+            {
+                continue;
             }
+            let current = newest.entry(version.0).or_insert(version);
+            *current = (*current).max(version);
         }
     }
     newest
@@ -360,7 +369,21 @@ fn install_missing(from: &Path, to: &Path) -> Result<()> {
 }
 
 fn move_if_new(from: &Path, to: &Path) -> Result<()> {
-    if !to.try_exists()? && !to.is_symlink() {
+    // An interrupted write can leave an empty DLL in the selected patch.
+    // Replace the directory entry, never truncate a linked file in place.
+    let replace = match to.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        existing => {
+            let meta = existing?;
+            meta.is_file()
+                && meta.len() == 0
+                && to
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+                && !meta.permissions().readonly()
+        }
+    };
+    if replace {
         std::fs::rename(from, to)
             .with_context(|| format!("Failed to move .NET into {}", to.display()))?;
     }
@@ -464,6 +487,64 @@ mod tests {
         assert!(is_dotnet_installed(prefix));
         std::fs::remove_file(dotnet_dir(prefix).join("host/fxr/10.0.0/hostfxr.dll"))?;
         assert_eq!(missing_dotnet_majors(prefix), [10]);
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_newer_previews_do_not_hide_complete_releases() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let prefix = tmp.path();
+        add_runtime(prefix, "8.0.5");
+        add_runtime(prefix, "10.0.3");
+        add_runtime(prefix, "10.0.4-preview.1");
+        assert!(is_dotnet_installed(prefix));
+        assert!(dotnet_majors_to_install(prefix, |_| None).is_empty());
+        let fxr = dotnet_dir(prefix).join("host/fxr/10.0.4-preview.1/hostfxr.dll");
+        std::fs::remove_file(fxr)?;
+        assert_eq!(missing_dotnet_majors(prefix), [10]);
+        add_runtime(prefix, "10.0.4");
+        assert!(is_dotnet_installed(prefix));
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_repairs_empty_dlls_without_replacing_user_files() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let staged = tmp.path().join("staging");
+        let dotnet = tmp.path().join("dotnet");
+        write_test_frameworks(&staged, "10.0.4")?;
+        write_test_frameworks(&dotnet, "10.0.4")?;
+        let fxr = "host/fxr/10.0.4/hostfxr.dll";
+        let original = fs::read(staged.join(fxr))?;
+        fs::write(dotnet.join(fxr), [])?;
+        fs::hard_link(dotnet.join(fxr), tmp.path().join("unrelated"))?;
+        fs::write(dotnet.join("host/fxr/10.0.4/empty"), [])?;
+        fs::write(staged.join("host/fxr/10.0.4/empty"), "package data")?;
+        move_dotnet_into_place(&staged, &dotnet)?;
+        assert_eq!(fs::read(dotnet.join(fxr))?, original);
+        assert!(fs::read(tmp.path().join("unrelated"))?.is_empty());
+        assert!(fs::read(dotnet.join("host/fxr/10.0.4/empty"))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_repair_leaves_read_only_files_and_links_untouched() -> Result<()> {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("official.dll");
+        let dest = tmp.path().join("hostfxr.dll");
+        fs::write(&source, b"official")?;
+        fs::write(&dest, [])?;
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o444))?;
+        move_if_new(&source, &dest)?;
+        assert!(fs::read(&dest)?.is_empty());
+        fs::remove_file(&dest)?;
+        symlink(tmp.path().join("missing"), &dest)?;
+        move_if_new(&source, &dest)?;
+        assert!(dest.is_symlink());
+        assert_eq!(fs::read(&source)?, b"official");
         Ok(())
     }
 

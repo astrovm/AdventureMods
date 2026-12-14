@@ -74,12 +74,7 @@ fn launch_manager(root: &Path, id: u64) -> std::io::Result<()> {
     ));
     let mut launcher = manager_launcher(root, Path::new("/.flatpak-info"), &roots)?;
     let uri = format!("steam://rungameid/{id}");
-    let mut child = launcher.arg(&uri).spawn()?;
-    std::thread::spawn(move || {
-        let result = child.wait().and_then(|status| check_exit("Steam", status));
-        report_launch_failure(&uri, result);
-    });
-    Ok(())
+    check_exit("Steam", launcher.arg(uri).status()?)
 }
 
 fn open_with(program: &str, uri: &str) -> std::io::Result<()> {
@@ -184,6 +179,27 @@ mod tests {
     }
 
     #[test]
+    fn shadow_manager_reports_the_selected_launcher_exiting_with_an_error() -> anyhow::Result<()> {
+        use crate::test_env::set_var;
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::test_env::lock();
+        let dir = tempfile::tempdir()?;
+        let steam = dir.path().join("steam");
+        std::fs::write(&steam, "#!/bin/sh\nexit 1\n")?;
+        std::fs::set_permissions(&steam, std::fs::Permissions::from_mode(0o755))?;
+        let path = std::env::var_os("PATH");
+        let snap = std::env::var_os("SNAP");
+        set_var("PATH", Some(dir.path()));
+        set_var("SNAP", None::<&str>);
+        let result = super::launch_manager(dir.path(), 42);
+        set_var("PATH", path);
+        set_var("SNAP", snap);
+        let error = result.expect_err("launcher failed");
+        assert!(error.to_string().contains("exit status: 1"));
+        Ok(())
+    }
+
+    #[test]
     fn shadow_manager_sends_the_whole_shortcut_id_to_the_selected_client() -> anyhow::Result<()> {
         use crate::test_env::set_var;
         use std::os::unix::fs::PermissionsExt;
@@ -204,14 +220,10 @@ mod tests {
         set_var("PATH", path);
         set_var("SNAP", snap);
         result?;
-        // The launcher is asynchronous. Check the same bounded condition
-        // whether it finished before the parent or while we were waiting.
-        let delivered = (0..600).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            std::fs::read_to_string(&marker).ok().as_deref()
-                == Some("steam://rungameid/12345678901234567890")
-        });
-        assert!(delivered, "wrong launch command");
+        assert_eq!(
+            std::fs::read_to_string(marker)?,
+            "steam://rungameid/12345678901234567890"
+        );
         Ok(())
     }
 

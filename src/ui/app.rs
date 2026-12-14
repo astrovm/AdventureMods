@@ -1,7 +1,7 @@
 //! The window: header, status banner, the current screen, dialogs and toasts.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver};
 
 use egui::{Align2, RichText, Ui, Vec2};
 
@@ -164,6 +164,7 @@ pub struct AdventureModsApp {
     toasts: Vec<Toast>,
     dialog: Option<Dialog>,
     restoring: Option<(GameKind, Receiver<anyhow::Result<RestoreReport>>)>,
+    launch_errors: (mpsc::Sender<PathBuf>, Receiver<PathBuf>),
     granting: Option<(FolderRequest, Receiver<Option<PathBuf>>)>,
     images: Option<ImageCache>,
     gamepad: Option<Gamepad>,
@@ -193,6 +194,7 @@ impl AdventureModsApp {
             toasts: Vec::new(),
             dialog: None,
             restoring: None,
+            launch_errors: mpsc::channel(),
             granting: None,
             images: None,
             gamepad: None,
@@ -457,7 +459,7 @@ impl AdventureModsApp {
         }
     }
 
-    fn handle_setup_events(&mut self) {
+    fn handle_setup_events(&mut self, ctx: &egui::Context) {
         let Some(setup) = &mut self.setup else {
             return;
         };
@@ -478,15 +480,18 @@ impl AdventureModsApp {
                 }
                 SetupEvent::OpenUri(uri) => (self.services.open_uri)(&uri),
                 SetupEvent::OpenManager(root, id) => {
-                    if (self.services.open_manager)(&root, id).is_err() {
-                        self.show_status(
-                            trf!(
-                                "Open SA Mod Manager from the Steam library at {path}.",
-                                path = shadow::host_path(&root).display()
-                            ),
-                            true,
-                        );
-                    }
+                    // Steam can keep the command alive for its entire session.
+                    // Wait off the UI thread and wake it if the launcher fails.
+                    let launch = self.services.open_manager;
+                    let errors = self.launch_errors.0.clone();
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        if let Err(err) = launch(&root, id) {
+                            tracing::warn!("Could not open SA Mod Manager: {err}");
+                            let _ = errors.send(root);
+                            ctx.request_repaint();
+                        }
+                    });
                 }
                 SetupEvent::SaveLanguages(kind, languages) => {
                     config::save_language_selection(self.settings.as_mut(), kind, languages);
@@ -522,9 +527,23 @@ impl AdventureModsApp {
             self.folder_chosen(&expected, folder);
         }
         if let Some(setup) = &mut self.setup {
+            let screen = setup.screen_key();
             setup.poll();
+            if screen != setup.screen_key() {
+                // The previous frame's Cancel button can now say Open Manager.
+                self.pad_presses.clear();
+            }
         }
-        self.handle_setup_events();
+        self.handle_setup_events(ctx);
+        while let Ok(root) = self.launch_errors.1.try_recv() {
+            self.show_status(
+                trf!(
+                    "Open SA Mod Manager from the Steam library at {path}.",
+                    path = shadow::host_path(&root).display()
+                ),
+                true,
+            );
+        }
         let now = ctx.input(|input| input.time);
         self.toasts.retain(|toast| toast.until > now);
     }
@@ -725,7 +744,7 @@ impl AdventureModsApp {
 
         self.show_dialog(&ctx);
         self.show_toasts(&ctx);
-        self.handle_setup_events();
+        self.handle_setup_events(&ctx);
 
         let busy = self.scan.is_some()
             || self.restoring.is_some()

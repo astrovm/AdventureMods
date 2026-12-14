@@ -856,6 +856,16 @@ msgstr "元のゲーム性を保ちながら、映像、HUD、音声を改善し
 msgid "{first} and {second} replace the same files. Choose one or use a preset."
 msgstr "{first}と{second}は同じファイルを置き換えます。どちらか一方を選ぶか、プリセットを使ってください。"
 
+#: src/setup/shadow_mods.rs
+#, rust-format
+msgid "The update conflicts with {path}. Move your file or deselect this mod."
+msgstr "更新内容が {path} と競合します。ファイルを移動するか、このModの選択を解除してください。"
+
+#: src/setup/shadow_mods.rs
+#, rust-format
+msgid "The mod changed during setup. Close the game and check the extra copy in {path} before trying again."
+msgstr "セットアップ中にModが変更されました。ゲームを終了し、{path} に保存したコピーを確認してから、もう一度お試しください。"
+
 #: src/setup/shadow_profile.rs
 msgid "Multiple profiles match after the move. Restore the selection in the original game folder first."
 msgstr "移動後に一致するプロファイルが複数あります。先に元のゲームフォルダーで選択内容を復元してください。"

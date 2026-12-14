@@ -1299,6 +1299,75 @@ fn shadow_keeps_the_folder_just_chosen_after_going_back_and_rescanning() -> anyh
 }
 
 #[test]
+fn shadow_keeps_a_chosen_host_folder_when_a_portal_alias_is_detected_first() -> anyhow::Result<()> {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = Fixture::new(&[]);
+    let native = &fixture.library;
+    fs::create_dir_all(native)?;
+    fs::write(native.join("ShadowRecomp"), b"\x7fELF")?;
+    let flatpak = native.join(shadow::FLATPAK_DATA);
+    let alias = native.join("doc/test/data");
+    fs::create_dir_all(flatpak.join("game"))?;
+    fs::create_dir_all(alias.join("game"))?;
+    rustix::fs::setxattr(
+        &alias,
+        "user.document-portal.host-path",
+        flatpak.as_os_str().as_bytes(),
+        rustix::fs::XattrFlags::empty(),
+    )?;
+    let mut services = fixture.services();
+    services.detect_games = |grants| DetectionResult {
+        games: shadow::detect(None, grants),
+        ..Default::default()
+    };
+    let mut settings = fixture.settings();
+    config::save_extra_library_paths(Some(&mut settings), &[native.clone(), alias.clone()]);
+    let mut view = harness(AdventureModsApp::new(services, Some(settings)));
+    run_until(&mut view, "initial scan", scanned);
+    *fixture.folder.borrow_mut() = Some(flatpak.clone());
+    press(&mut view, "Choose Folder");
+    run_until(&mut view, "open host folder", |app| {
+        scanned(app) && app.setup.is_some()
+    });
+    assert_eq!(
+        view.state().setup.as_ref().expect("setup").game().path,
+        flatpak
+    );
+    press(&mut view, "Back");
+    run_until(&mut view, "scan after Back", scanned);
+    press(&mut view, "Set Up");
+    let chosen = &view.state().setup.as_ref().expect("reopened").game().path;
+    assert_eq!(shadow::host_path(chosen), flatpak);
+    Ok(())
+}
+
+#[test]
+fn shadow_queued_cancel_cannot_launch_the_manager_when_download_finishes() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let mut view = fixture.harness();
+    run_until(&mut view, "scan", scanned);
+    let setup = crate::ui::setup::tests::completed_shadow_download(&fixture.library)?;
+    assert_eq!(setup.pad_action_label(), Some("Cancel"));
+    view.state_mut().setup = Some(setup);
+    view.state_mut().pad_presses.push(PadButton::Action);
+    view.run_steps(2);
+    assert_eq!(
+        view.state()
+            .setup
+            .as_ref()
+            .expect("complete")
+            .pad_action_label(),
+        Some("Open Manager")
+    );
+    assert!(fixture.opened.borrow().is_empty());
+    view.state_mut().pad_presses.push(PadButton::Action);
+    view.run_steps(2);
+    assert_eq!(fixture.opened.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
 fn shadow_setup_can_request_steam_access_from_a_confined_app() -> anyhow::Result<()> {
     let fixture = Fixture::new(&[]);
     let game = fixture.library.join("My Shadow");
@@ -1371,7 +1440,7 @@ fn shadow_folder_picker_ignores_setup_shortcuts_even_with_a_ready_client() -> an
     app.pad_presses
         .extend([PadButton::Action, PadButton::Start]);
     app.handle_pad_presses();
-    app.handle_setup_events();
+    app.handle_setup_events(&egui::Context::default());
     assert!(app.granting.is_some());
     assert_eq!(
         app.setup.as_mut().expect("setup").pad_next_label(),
@@ -1446,6 +1515,9 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
     assert!(steam.join("dotnet").is_file());
     assert!(steam.join("manager").is_file());
     press(&mut view, "Open Manager");
+    run_until(&mut view, "manager launch", |_| {
+        std::fs::read_to_string(steam.join("opened")).is_ok_and(|id| !id.is_empty())
+    });
     assert!(fixture.opened.borrow().is_empty());
     assert_eq!(
         std::fs::read_to_string(steam.join("opened"))?,
@@ -1453,6 +1525,7 @@ fn shadow_uses_the_chosen_client_without_writable_settings() -> anyhow::Result<(
     );
     view.state_mut().services.open_manager = |_, _| Err(std::io::Error::other("unavailable"));
     press(&mut view, "Open Manager");
+    run_until(&mut view, "launcher error", |app| app.status.is_some());
     assert!(
         view.state()
             .status

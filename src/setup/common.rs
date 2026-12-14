@@ -317,9 +317,7 @@ fn is_mod_manager_fully_installed(game_path: &Path, game_kind: GameKind) -> bool
                 )
                 .is_some()
         }
-        GameKind::Shadow => shadow::manager_dir(game_path)
-            .join("SAModManager.exe")
-            .is_file(),
+        GameKind::Shadow => has_manager_executable(&shadow::manager_dir(game_path)),
     }
 }
 
@@ -428,6 +426,12 @@ pub(super) fn writable_permissions(path: &Path) -> Result<Option<std::fs::Permis
     Ok(Some(permissions))
 }
 
+fn has_manager_executable(dir: &Path) -> bool {
+    dir.join("SAModManager.exe")
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+}
+
 /// Extract the portable x64 release without changing any game files.
 fn install_manager_release(
     game_path: &Path,
@@ -442,7 +446,7 @@ fn install_manager_release(
     archive::extract(&archive_path, &extract_dir)?;
 
     let manager_exe = extract_dir.join("SAModManager.exe");
-    if !manager_exe.is_file() {
+    if !has_manager_executable(&extract_dir) {
         anyhow::bail!("SAModManager.exe not found in release archive");
     }
 
@@ -855,14 +859,7 @@ pub fn install_mod_with_progress(
 
     if let Some(dir_name) = mod_entry.dir_name {
         if is_shadow_mod(mod_entry) {
-            shadow_mods::install(
-                &staging_dir,
-                &archive_path,
-                mod_entry,
-                &mods_dir,
-                dir_name,
-                url,
-            )?;
+            shadow_mods::install(temp_dir, &archive_path, mod_entry, &mods_dir, dir_name, url)?;
         } else {
             let content_root = find_mod_root(&staging_dir).unwrap_or(staging_dir.clone());
             let dest = mods_dir.join(dir_name);
