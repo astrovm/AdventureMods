@@ -74,10 +74,51 @@ fn usable_file(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
 }
 
+// The .NET host accepts UTF-8 preambles and both kinds of JSON comments.
+// Ignore them for validation only. Do not rewrite the user's original text.
+fn runtime_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(document) = serde_json::from_slice(bytes) {
+        return Some(document);
+    }
+
+    let mut json = Vec::new();
+    let mut input = bytes.iter().copied().peekable();
+    let mut quoted = false;
+    while let Some(byte) = input.next() {
+        match byte {
+            b'"' => {
+                quoted = !quoted;
+                json.push(byte);
+            }
+            b'\\' => {
+                json.push(byte);
+                json.push(input.next()?);
+            }
+            b'/' if !quoted => {
+                match input.next()? {
+                    b'/' => {
+                        let _ = input.find(|ch| matches!(ch, b'\r' | b'\n'));
+                    }
+                    b'*' => loop {
+                        if input.next()? == b'*' && input.next_if_eq(&b'/').is_some() {
+                            break;
+                        }
+                    },
+                    _ => return None,
+                }
+                json.push(b' ');
+            }
+            _ => json.push(byte),
+        }
+    }
+    serde_json::from_slice(&json).ok()
+}
+
 // Both Microsoft packages list their runtime and native binaries in the
 // active target. Resource translations use separate, optional subfolders.
 fn dependencies_ready(path: &Path, bytes: &[u8], required: &[&str]) -> bool {
-    let Ok(deps) = serde_json::from_slice::<Dependencies>(bytes) else {
+    let Some(deps) = runtime_json::<Dependencies>(bytes) else {
         return false;
     };
     let Some(packages) = deps.targets.get(&deps.target.name) else {
@@ -102,8 +143,10 @@ fn document_ready(root: &Path, name: &str, bytes: &[u8], files: &[&str]) -> bool
     if name.ends_with(".deps.json") {
         return dependencies_ready(root, bytes, files);
     }
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .is_ok_and(|doc| doc["runtimeOptions"]["tfm"].is_string())
+    runtime_json::<serde_json::Value>(bytes).is_some_and(|doc| {
+        let options = &doc["runtimeOptions"];
+        options.is_object() && options.get("tfm").is_none_or(serde_json::Value::is_string)
+    })
 }
 
 fn framework_ready(path: &Path, files: &[&str]) -> bool {
@@ -756,6 +799,18 @@ mod tests {
 
     proptest::proptest! {
         #[test]
+        fn shadow_runtime_comments_preserve_quoted_text(
+            user in proptest::collection::vec(
+                proptest::sample::select(vec!['"', '/', '\\', '*', ' ', '\n', '\r', 'あ', 'ñ']), 0..48
+            )
+        ) {
+            let text = user.into_iter().collect::<String>();
+            let encoded = serde_json::to_string(&text).expect("encode JSON string");
+            let raw = format!("\u{feff}// heading\r/* ** / * text */{encoded}// end");
+            proptest::prop_assert_eq!(runtime_json::<String>(raw.as_bytes()), Some(text));
+        }
+
+        #[test]
         fn shadow_runtime_does_not_resolve_nested_or_absolute_dependencies(
             segments in proptest::collection::vec(
                 proptest::sample::select(vec!["", ".", "..", "nested"]), 1..9
@@ -830,6 +885,71 @@ mod tests {
                 assert!(is_dotnet_installed(prefix));
                 assert_eq!(fs::read(manifest)?, original);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_keeps_custom_documents_with_a_utf8_preamble() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let dotnet = dotnet_dir(tmp.path());
+        let staged = tmp.path().join("staged");
+        write_test_frameworks(&dotnet, "8.0.5")?;
+        write_test_frameworks(&dotnet, "10.0.5")?;
+        write_test_frameworks(&staged, "10.0.5")?;
+        let target = windows_desktop_app_dir(tmp.path()).join("10.0.5");
+        let cfg = target.join("Microsoft.WindowsDesktop.App.runtimeconfig.json");
+        let deps = target.join("Microsoft.WindowsDesktop.App.deps.json");
+        let settings = [
+            b"\xef\xbb\xbf".as_slice(),
+            br#"{"runtimeOptions":{"tfm":"net10.0","custom":true}}"#,
+        ]
+        .concat();
+        let manifest = [b"\xef\xbb\xbf".as_slice(), &fs::read(&deps)?].concat();
+        fs::write(&cfg, &settings)?;
+        fs::write(&deps, &manifest)?;
+        fs::remove_file(target.join("Other.dll"))?;
+        move_dotnet_into_place(&staged, &dotnet)?;
+        assert_eq!(fs::read(cfg)?, settings);
+        assert_eq!(fs::read(deps)?, manifest);
+        assert!(is_dotnet_installed(tmp.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_keeps_custom_config_with_comments_and_no_tfm() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let dotnet = dotnet_dir(tmp.path());
+        let staged = tmp.path().join("staged");
+        for root in [&staged, &dotnet] {
+            write_test_frameworks(root, "10.0.5")?;
+        }
+        let (dir, files) = FRAMEWORKS[2];
+        let target = dotnet.join(dir).join("10.0.5");
+        let cfg = target.join("Microsoft.WindowsDesktop.App.runtimeconfig.json");
+        let custom = br#"{
+          // local settings
+          "runtimeOptions": { "configProperties": {
+             "example": "https://game/\"/*custom*/\""
+          } } /* kept by the host */
+        }"#;
+        fs::write(&cfg, custom)?;
+        fs::remove_file(target.join("Other.dll"))?;
+        move_dotnet_into_place(&staged, &dotnet)?;
+        assert_eq!(fs::read(&cfg)?, custom);
+        assert!(framework_ready(&target, files));
+        for invalid in [
+            r#"{"runtimeOptions":{} /*"#,
+            r#"{"runtimeOptions":false}"#,
+            r#"{"runtimeOptions":{"tfm":0}}"#,
+            r#"{"runtimeOptions":{} /}"#,
+            r#"{"runtimeOptions":{},"size":1/* gap */2}"#,
+            r#"{"runtimeOptions":{"test":"\"#,
+        ] {
+            fs::write(&cfg, invalid)?;
+            assert!(!framework_ready(&target, files), "{invalid}");
         }
         Ok(())
     }

@@ -18,7 +18,12 @@ use crate::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GameInstallOption {
-    Detected(PathBuf),
+    Detected {
+        path: PathBuf,
+        // Resolve aliases while the label is current. A mount or symlink
+        // can change before the user clicks a choice from this scan.
+        shadow_host: Option<PathBuf>,
+    },
     Inaccessible(PathBuf),
     /// In the Steam folder a snap can't open, which the banner above the
     /// games asks access for.
@@ -26,14 +31,38 @@ pub(crate) enum GameInstallOption {
 }
 
 impl GameInstallOption {
+    fn detected(kind: GameKind, path: PathBuf) -> Self {
+        Self::Detected {
+            shadow_host: (kind == GameKind::Shadow).then(|| shadow::host_path(&path)),
+            path,
+        }
+    }
+
+    fn same_installation(&self, other: &Self) -> bool {
+        match (self, other) {
+            // A rescan can retain a portal grant instead of the host path.
+            (
+                Self::Detected {
+                    shadow_host: Some(a),
+                    ..
+                },
+                Self::Detected {
+                    shadow_host: Some(b),
+                    ..
+                },
+            ) => a == b,
+            _ => self == other,
+        }
+    }
+
     pub(crate) fn path(&self) -> &Path {
         match self {
-            Self::Detected(path) | Self::Inaccessible(path) | Self::Blocked(path) => path,
+            Self::Detected { path, .. } | Self::Inaccessible(path) | Self::Blocked(path) => path,
         }
     }
 
     fn is_accessible(&self) -> bool {
-        matches!(self, Self::Detected(_))
+        matches!(self, Self::Detected { .. })
     }
 
     fn selector_label(&self) -> String {
@@ -99,14 +128,11 @@ impl GameCard {
     }
 
     fn select_option(&mut self, option: &GameInstallOption, explicit: bool) {
-        if let Some(index) = self.options.iter().position(|candidate| {
-            // A rescan may retain a portal grant in place of the same host path.
-            if self.kind == GameKind::Shadow {
-                shadow::host_path(candidate.path()) == shadow::host_path(option.path())
-            } else {
-                candidate == option
-            }
-        }) {
+        if let Some(index) = self
+            .options
+            .iter()
+            .position(|candidate| candidate.same_installation(option))
+        {
             self.selected = index;
             self.chosen = explicit.then(|| self.options[index].clone());
             self.refresh();
@@ -143,7 +169,7 @@ impl GameCard {
             None if self.kind == GameKind::Shadow => Some(shadow::folder_hint()),
             None if self.steam_blocked => None,
             None => Some(tr!("Install it in Steam, then scan again.")),
-            Some(GameInstallOption::Detected(_)) if self.steam_repair => Some(tr!(
+            Some(GameInstallOption::Detected { .. }) if self.steam_repair => Some(tr!(
                 "Let Steam verify the game files to finish restoring it."
             )),
             Some(_) => None,
@@ -155,13 +181,13 @@ impl GameCard {
         match self.selected_option()? {
             GameInstallOption::Inaccessible(_) => Some((tr!("Grant Access"), None)),
             GameInstallOption::Blocked(_) => None,
-            GameInstallOption::Detected(_) if self.steam_repair => {
+            GameInstallOption::Detected { .. } if self.steam_repair => {
                 Some((tr!("Verify in Steam"), Some(tr!("Set Up"))))
             }
-            GameInstallOption::Detected(_) if self.modded => {
+            GameInstallOption::Detected { .. } if self.modded => {
                 Some((tr!("Change Mods"), Some(tr!("Restore"))))
             }
-            GameInstallOption::Detected(_) => Some((tr!("Set Up"), None)),
+            GameInstallOption::Detected { .. } => Some((tr!("Set Up"), None)),
         }
     }
 
@@ -169,10 +195,10 @@ impl GameCard {
         Some(match self.selected_option()?.clone() {
             GameInstallOption::Inaccessible(path) => WelcomeAction::GrantAccess(path),
             GameInstallOption::Blocked(_) => return None,
-            GameInstallOption::Detected(_) if self.steam_repair => {
+            GameInstallOption::Detected { .. } if self.steam_repair => {
                 WelcomeAction::VerifyInSteam(self.kind)
             }
-            GameInstallOption::Detected(path) => WelcomeAction::SetUp(Game {
+            GameInstallOption::Detected { path, .. } => WelcomeAction::SetUp(Game {
                 kind: self.kind,
                 path,
             }),
@@ -180,7 +206,7 @@ impl GameCard {
     }
 
     fn secondary_action(&self) -> Option<WelcomeAction> {
-        let GameInstallOption::Detected(path) = self.selected_option()?.clone() else {
+        let GameInstallOption::Detected { path, .. } = self.selected_option()?.clone() else {
             return None;
         };
         // Waiting for a Steam repair, the second button sets the game up again.
@@ -239,10 +265,10 @@ impl WelcomeScreen {
             .iter_mut()
             .find(|card| card.kind == GameKind::Shadow)
         {
-            let host = shadow::host_path(&folder);
+            let chosen = GameInstallOption::detected(GameKind::Shadow, folder);
             card.options
-                .retain(|candidate| shadow::host_path(candidate.path()) != host);
-            card.options.push(GameInstallOption::Detected(folder));
+                .retain(|candidate| !candidate.same_installation(&chosen));
+            card.options.push(chosen);
             card.state = CardState::Detected;
             card.select(card.options.len() - 1);
         }
@@ -515,6 +541,22 @@ impl WelcomeScreen {
                 }
             });
         }
+        // Resolve the selected path again only on a game action. A drive
+        // may have been redirected even if the scan has not finished yet.
+        if matches!(
+            action,
+            Some(WelcomeAction::SetUp(_) | WelcomeAction::ConfirmRestore(..))
+        ) && let Some(GameInstallOption::Detected {
+            path,
+            shadow_host: Some(host),
+        }) = card.selected_option()
+            && shadow::host_path(path) != *host
+        {
+            let card = &mut self.cards[index];
+            card.chosen = Some(card.options.remove(card.selected));
+            card.refresh();
+            return None;
+        }
         if open_picker {
             let options = card
                 .options
@@ -698,7 +740,7 @@ fn build_game_cards(result: &DetectionResult) -> Vec<GameCard> {
                 .games
                 .iter()
                 .filter(|game| game.kind == kind)
-                .map(|game| GameInstallOption::Detected(game.path.clone()))
+                .map(|game| GameInstallOption::detected(kind, game.path.clone()))
                 .collect();
             let detected = !options.is_empty();
             options.extend(
@@ -1064,7 +1106,7 @@ mod tests {
         let mut card = GameCard::new(
             GameKind::SADX,
             CardState::Detected,
-            vec![GameInstallOption::Detected(path.clone())],
+            vec![GameInstallOption::detected(GameKind::SADX, path.clone())],
         );
         assert!(card.steam_repair);
         assert_eq!(
@@ -1269,6 +1311,58 @@ mod tests {
         assert!(!screen.has_result());
         screen.set_result(DetectionResult::default());
         assert!(screen.card(GameKind::Shadow).selected_option().is_none());
+    }
+
+    #[test]
+    fn shadow_picker_rejects_redirected_setup_before_the_next_scan() -> std::io::Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let native = tmp.path().join("native");
+        let flatpak = tmp.path().join("flatpak");
+        fs::create_dir(&native)?;
+        fs::create_dir(&flatpak)?;
+        let mut view = harness(Some(DetectionResult {
+            games: vec![game(GameKind::Shadow, &flatpak.to_string_lossy())],
+            ..Default::default()
+        }));
+        fs::rename(&flatpak, tmp.path().join("moved"))?;
+        std::os::unix::fs::symlink(&native, &flatpak)?;
+        view.get_by_label("Set Up").click();
+        view.run_steps(4);
+        assert!(view.state().actions.is_empty());
+        assert!(view.query_by_label("Set Up").is_none());
+        view.get_by_label("Choose Folder");
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_picker_rejects_redirected_paths_from_an_earlier_scan() -> std::io::Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let native = tmp.path().join("native");
+        let flatpak = tmp.path().join("flatpak");
+        fs::create_dir(&native)?;
+        fs::create_dir(&flatpak)?;
+        let mut first = DetectionResult {
+            games: vec![
+                game(GameKind::Shadow, &native.to_string_lossy()),
+                game(GameKind::Shadow, &flatpak.to_string_lossy()),
+            ],
+            ..Default::default()
+        };
+        let mut view = harness(Some(first.clone()));
+        view.get_by_label("Installation").click();
+        view.run_steps(4);
+        fs::rename(&flatpak, tmp.path().join("moved"))?;
+        std::os::unix::fs::symlink(&native, &flatpak)?;
+        first.games.truncate(1);
+        view.state_mut().screen.set_result(first);
+        view.run_steps(4);
+        view.get_by_label(&display_path(&flatpak)).click();
+        view.run_steps(4);
+        assert!(view.query_by_label("Set Up").is_none());
+        view.get_by_label("Choose Folder");
+        Ok(())
     }
 
     #[test]
