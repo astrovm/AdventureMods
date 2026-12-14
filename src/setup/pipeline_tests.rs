@@ -721,3 +721,21 @@ fn shadow_pipeline_rejects_conflicting_files_before_starting_workers() -> Result
     assert!(!tmp.path().join("mods").exists());
     Ok(())
 }
+
+#[test]
+fn shadow_a_recovery_warning_is_never_hidden_by_a_successful_retry() {
+    let mut attempts = 0;
+    let result = install_with_retries(&AtomicBool::new(false), || {
+        attempts += 1;
+        if attempts == 1 {
+            Err(anyhow!("changed").context(common::ModChanged("check the extra copy".into())))
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(attempts, 1);
+    assert_eq!(
+        result.expect_err("stop to protect saves").to_string(),
+        "check the extra copy"
+    );
+}

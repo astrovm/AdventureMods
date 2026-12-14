@@ -1184,3 +1184,108 @@ fn a_profile_switch_during_restore_rolls_back_only_our_own_changes() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn shadow_profile_preserves_a_manager_save_between_preparation_and_exchange() -> Result<()> {
+    let (_game, dir) = game_with_profiles()?;
+    let path = dir.join("Default.json");
+    fs::write(&path, b"original")?;
+    let edit = super::Edit {
+        path: path.clone(),
+        before: Some(fs::read(&path)?),
+        after: Some(b"replacement".to_vec()),
+    };
+    let prepared = tempfile::NamedTempFile::new_in(&dir)?;
+    fs::write(prepared.path(), b"replacement")?;
+    fs::write(&path, b"manager save")?;
+    let result = edit.replace(prepared);
+    assert_eq!(fs::read(path)?, b"manager save");
+    assert!(result.is_err());
+    Ok(())
+}
+
+#[test]
+fn shadow_profile_a_failed_undo_keeps_both_recovery_identities() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    let profile = dir.join("Default.json");
+    let before = fs::read(&profile)?;
+    let marker = dir.join(BACKUP);
+    let first = fs::read(&marker)?;
+    let mut backup = super::parse_backup(&dir, &first)?;
+    let saved = backup
+        .profiles
+        .get_mut("Default.json")
+        .context("first setup")?;
+    let mut next: super::Profile = serde_json::from_slice(&before)?;
+    saved.edit(&mut next.mods, Some(&["ui-fixes"]));
+    let (edit, tmp) = super::prepare_change(
+        saved,
+        profile.clone(),
+        Some(before),
+        &next,
+        tempfile::NamedTempFile::new_in(&dir)?,
+    )?
+    .context("change")?;
+    let result = super::Edits::run(|edits| {
+        edits.write(marker.clone(), Some(first), &backup)?;
+        edits.commit(edit, Some(tmp))?;
+        fs::write(
+            &profile,
+            r#"{"EnabledMods":["ui-fixes","User"],"Volume":17}"#,
+        )?;
+        fs::write(
+            dir.join("profiles.json"),
+            r#"{"ProfilesList":[{"Filename":"Default.json"}],"ProfileIndex":0}"#,
+        )?;
+        edits.activate_index(
+            &dir,
+            (
+                super::IndexCase::Native,
+                Some(super::DEFAULT_INDEX.to_vec()),
+            ),
+        )
+    });
+    assert!(
+        result
+            .expect_err("save prevents rollback")
+            .to_string()
+            .contains("roll back")
+    );
+    assert_eq!(read(&profile)?["Volume"], 17);
+    assert!(restore(game.path())?);
+    assert_eq!(read(&profile)?["EnabledMods"], json!(["User"]));
+    assert_eq!(read(&profile)?["Volume"], 17);
+    Ok(())
+}
+
+#[test]
+fn shadow_profile_replacement_mod_does_not_inherit_a_personal_mod_activation() -> Result<()> {
+    let (game, dir) = game_with_profiles()?;
+    let manual = game.path().join("mods/reloaded");
+    fs::create_dir(&manual)?;
+    fs::write(manual.join("mod.ini"), "Name=My own mod")?;
+    let profile = dir.join("Default.json");
+    fs::write(
+        &profile,
+        r#"{"EnabledMods":["reloaded","User"],"ModsList":["User","reloaded"]}"#,
+    )?;
+    apply(game.path(), &[], CATALOG)?;
+    fs::write(&profile, r#"{"EnabledMods":["User"],"ModsList":["User"]}"#)?;
+    fs::rename(&manual, game.path().join("My mod"))?;
+    fs::create_dir(&manual)?;
+    fs::write(manual.join("mod.ini"), "Name=Shadow Reloaded")?;
+    fs::write(
+        manual.join(".adventure-mods-source"),
+        "folder=reloaded\nurl=official\n",
+    )?;
+    apply(game.path(), &["reloaded"], CATALOG)?;
+    assert_eq!(
+        native_profile(&dir)?["EnabledMods"],
+        json!(["User", "reloaded"])
+    );
+    assert!(restore(game.path())?);
+    assert_eq!(native_profile(&dir)?["EnabledMods"], json!(["User"]));
+    assert_eq!(native_profile(&dir)?["ModsList"], json!(["User"]));
+    Ok(())
+}

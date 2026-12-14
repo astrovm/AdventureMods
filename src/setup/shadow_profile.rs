@@ -396,8 +396,7 @@ impl Edit {
             if self.before.is_some() {
                 // Keep the actual file for rollback. Rewriting its bytes
                 // would invalidate the identity saved in the previous backup.
-                super::common::exchange(tmp.path(), &self.path)?;
-                return Ok(Some(tmp));
+                return Ok(Some(self.replace(tmp)?));
             }
             tmp.persist_noclobber(&self.path)?;
         } else {
@@ -407,15 +406,26 @@ impl Edit {
         Ok(None)
     }
 
+    fn replace(&self, mut tmp: tempfile::NamedTempFile) -> Result<tempfile::NamedTempFile> {
+        super::common::exchange(tmp.path(), &self.path)?;
+        // Check the displaced file itself. A manager save can land between
+        // the last check and the exchange, including during rollback.
+        if matches!(read_file(tmp.path()), Ok(data) if data == self.before) {
+            return Ok(tmp);
+        }
+        // Keep both files if the exchange back fails or the manager also
+        // wrote to the new file while it was visible.
+        tmp.disable_cleanup(true);
+        super::common::exchange(tmp.path(), &self.path)?;
+        tmp.disable_cleanup(read_file(tmp.path())? != self.after);
+        anyhow::bail!("Shadow profile changed during setup")
+    }
+
     fn undo(mut self, previous: Option<tempfile::NamedTempFile>) -> Result<()> {
+        std::mem::swap(&mut self.before, &mut self.after);
         if let Some(old) = previous {
-            ensure!(
-                read_file(&self.path)? == self.after,
-                "Shadow profile changed during setup"
-            );
-            old.persist(&self.path)?;
+            self.replace(old)?;
         } else {
-            std::mem::swap(&mut self.before, &mut self.after);
             self.publish(None)?;
         }
         Ok(())
@@ -464,8 +474,15 @@ impl Edits {
     }
 
     fn rollback(self, mut cause: anyhow::Error) -> anyhow::Error {
+        let mut keep_recovery = false;
         for (change, previous) in self.0.into_iter().rev() {
+            // The new recovery record knows both profile identities. The
+            // earlier one is unsafe if any new profile is still live.
+            if keep_recovery && change.path.ends_with(BACKUP) {
+                continue;
+            }
             if let Err(error) = change.undo(previous) {
+                keep_recovery = true;
                 cause = cause.context(format!("Could not roll back profile changes: {error}"));
             }
         }
@@ -617,15 +634,24 @@ fn update(game: &Path, handle: &File, selected: &[&str], catalog: Option<&[&str]
             file: identity,
             previous_file: None,
             applied: None,
-            mods: profile.mods.clone(),
+            mods: Mods::default(),
             catalog: BTreeSet::new(),
         });
+    let mods = game.join("mods");
     original
         .catalog
-        .extend(catalog.iter().map(|name| name.to_string()));
-    original
-        .catalog
-        .retain(|name| super::common::can_manage_shadow_mod(&game.join("mods"), name));
+        .retain(|name| super::common::can_manage_shadow_mod(&mods, name));
+    // For newly managed folders, record activation as of this setup. An
+    // unrelated personal mod could have used the same name on an earlier run.
+    let mut baseline = profile.mods.clone();
+    original.edit(&mut baseline, None);
+    original.mods = baseline;
+    original.catalog.extend(
+        catalog
+            .iter()
+            .filter(|name| super::common::can_manage_shadow_mod(&mods, name))
+            .map(|name| name.to_string()),
+    );
     original.edit(&mut profile.mods, Some(selected));
     let change = prepare_change(original, path, previous, &profile, tmp)?;
     Edits::run(|edits| {

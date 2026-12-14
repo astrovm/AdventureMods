@@ -365,6 +365,11 @@ msgstr "{game} è impostato per usare {tool_name}, e Adventure Mods non riesce a
 msgid "In Steam, open {game}'s Properties → Compatibility and force Proton 10.0. Launch the game once, close it, then try again."
 msgstr "Su Steam apri Proprietà → Compatibilità di {game} e forza Proton 10.0. Avvia il gioco una volta, chiudilo e poi riprova."
 
+#: src/external/runtime_installer.rs
+#, rust-format
+msgid "Repair the incomplete .NET host in {path} and try again."
+msgstr "Ripara l’installazione incompleta dell’host .NET in {path} e riprova."
+
 #: src/main.rs
 #, rust-format
 msgid "Could not open the window: {error}"

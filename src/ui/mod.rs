@@ -178,22 +178,31 @@ mod tests {
         Ok(())
     }
 
+    fn launch_in_test_home(dir: &std::path::Path, id: u64) -> std::io::Result<()> {
+        use crate::test_env::set_var;
+        let _guard = crate::test_env::lock();
+        let saved = ["PATH", "HOME", "XDG_CONFIG_HOME", "SNAP", "SNAP_REAL_HOME"]
+            .map(|name| (name, std::env::var_os(name)));
+        for key in ["HOME", "XDG_CONFIG_HOME", "PATH"] {
+            set_var(key, Some(dir));
+        }
+        set_var("SNAP", None::<&str>);
+        set_var("SNAP_REAL_HOME", None::<&str>);
+        let result = super::launch_manager(dir, id);
+        for (name, value) in saved {
+            set_var(name, value);
+        }
+        result
+    }
+
     #[test]
     fn shadow_manager_reports_the_selected_launcher_exiting_with_an_error() -> anyhow::Result<()> {
-        use crate::test_env::set_var;
         use std::os::unix::fs::PermissionsExt;
-        let _guard = crate::test_env::lock();
         let dir = tempfile::tempdir()?;
         let steam = dir.path().join("steam");
         std::fs::write(&steam, "#!/bin/sh\nexit 1\n")?;
         std::fs::set_permissions(&steam, std::fs::Permissions::from_mode(0o755))?;
-        let path = std::env::var_os("PATH");
-        let snap = std::env::var_os("SNAP");
-        set_var("PATH", Some(dir.path()));
-        set_var("SNAP", None::<&str>);
-        let result = super::launch_manager(dir.path(), 42);
-        set_var("PATH", path);
-        set_var("SNAP", snap);
+        let result = launch_in_test_home(dir.path(), 42);
         let error = result.expect_err("launcher failed");
         assert!(error.to_string().contains("exit status: 1"));
         Ok(())
@@ -201,9 +210,7 @@ mod tests {
 
     #[test]
     fn shadow_manager_sends_the_whole_shortcut_id_to_the_selected_client() -> anyhow::Result<()> {
-        use crate::test_env::set_var;
         use std::os::unix::fs::PermissionsExt;
-        let _guard = crate::test_env::lock();
         let dir = tempfile::tempdir()?;
         let marker = dir.path().join("sent");
         let steam = dir.path().join("steam");
@@ -212,13 +219,7 @@ mod tests {
             format!("#!/bin/sh\nprintf '%s' \"$*\" > '{}'\n", marker.display()),
         )?;
         std::fs::set_permissions(steam, std::fs::Permissions::from_mode(0o755))?;
-        let path = std::env::var_os("PATH");
-        let snap = std::env::var_os("SNAP");
-        set_var("PATH", Some(dir.path()));
-        set_var("SNAP", None::<&str>);
-        let result = super::launch_manager(dir.path(), 12345678901234567890);
-        set_var("PATH", path);
-        set_var("SNAP", snap);
+        let result = launch_in_test_home(dir.path(), 12345678901234567890);
         result?;
         assert_eq!(
             std::fs::read_to_string(marker)?,

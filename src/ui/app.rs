@@ -351,7 +351,7 @@ impl AdventureModsApp {
                 return;
             }
             let folder = crate::steam::library::try_canonicalize(&folder);
-            self.welcome.chosen_shadow_folder = Some(folder.clone());
+            self.welcome.choose_shadow_folder(folder.clone());
             self.library_access_granted(folder.clone());
             self.open_setup(Game {
                 kind: GameKind::Shadow,

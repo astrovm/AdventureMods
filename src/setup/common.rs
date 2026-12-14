@@ -674,6 +674,16 @@ pub(super) fn can_manage_shadow_mod(mods: &Path, name: &str) -> bool {
     }
 }
 
+/// The user must inspect both copies before another installation attempt.
+#[derive(Debug)]
+pub(super) struct ModChanged(pub String);
+
+impl std::fmt::Display for ModChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 pub(super) fn check_shadow_destination(mods: &Path, name: &str) -> Result<()> {
     if !can_manage_shadow_mod(mods, name) {
         let message = trf!(

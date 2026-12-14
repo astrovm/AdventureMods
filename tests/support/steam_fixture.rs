@@ -246,6 +246,22 @@ fn write_dotnet_zip_contents(root: &Path) {
     for version in ["8.0.0", "10.0.0"] {
         for (dir, file) in [
             ("host/fxr", "hostfxr.dll"),
+            (
+                "shared/Microsoft.NETCore.App",
+                "Microsoft.NETCore.App.deps.json",
+            ),
+            (
+                "shared/Microsoft.NETCore.App",
+                "Microsoft.NETCore.App.runtimeconfig.json",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "Microsoft.WindowsDesktop.App.deps.json",
+            ),
+            (
+                "shared/Microsoft.WindowsDesktop.App",
+                "Microsoft.WindowsDesktop.App.runtimeconfig.json",
+            ),
             ("shared/Microsoft.NETCore.App", "hostpolicy.dll"),
             ("shared/Microsoft.NETCore.App", "coreclr.dll"),
             ("shared/Microsoft.NETCore.App", "System.Private.CoreLib.dll"),

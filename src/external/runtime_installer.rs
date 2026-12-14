@@ -7,6 +7,7 @@ use super::download;
 use super::proton;
 use crate::steam::game::GameKind;
 use crate::steam::shadow;
+use crate::trf;
 
 /// .NET Desktop Runtime majors installed into the prefix. SA Mod Manager
 /// 1.3.7 targets .NET 8 (it will not roll forward to 10) and needs it to
@@ -30,6 +31,8 @@ const FRAMEWORKS: [(&str, &[&str]); 3] = [
     (
         "shared/Microsoft.NETCore.App",
         &[
+            "Microsoft.NETCore.App.deps.json",
+            "Microsoft.NETCore.App.runtimeconfig.json",
             "hostpolicy.dll",
             "coreclr.dll",
             "System.Private.CoreLib.dll",
@@ -37,7 +40,12 @@ const FRAMEWORKS: [(&str, &[&str]); 3] = [
     ),
     (
         "shared/Microsoft.WindowsDesktop.App",
-        &["PresentationFramework.dll", "System.Windows.Forms.dll"],
+        &[
+            "Microsoft.WindowsDesktop.App.deps.json",
+            "Microsoft.WindowsDesktop.App.runtimeconfig.json",
+            "PresentationFramework.dll",
+            "System.Windows.Forms.dll",
+        ],
     ),
 ];
 
@@ -86,47 +94,73 @@ fn parse_dotnet_version(text: &str) -> Option<DotnetVersion> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-/// Only a complete newest patch counts. A newer empty host/fxr folder
-/// takes precedence over a working older installation at application launch.
-fn installed_dotnet_versions(prefix: &Path) -> Vec<DotnetVersion> {
+/// The native host chooses the newest fxr across all majors, including
+/// previews. Framework resolution separately prefers release patches.
+fn broken_host(dotnet: &Path) -> Option<semver::Version> {
+    let (dir, files) = FRAMEWORKS[0];
+    let (version, path) = std::fs::read_dir(dotnet.join(dir))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let version = semver::Version::parse(entry.file_name().to_str()?).ok()?;
+            let path = entry.path();
+            path.is_dir().then_some((version, path))
+        })
+        .max()?;
+    (!framework_ready(&path, files)).then_some(version)
+}
+
+/// Only a complete newest release patch counts. A more recent host in an
+/// unrelated major cannot be repaired by installing the supported packages.
+fn installed_dotnet_versions(prefix: &Path) -> Result<Vec<DotnetVersion>> {
     let dotnet = dotnet_dir(prefix);
+    let broken = broken_host(&dotnet);
+    if let Some(version) = &broken
+        && DOTNET_DESKTOP_MAJORS
+            .iter()
+            .all(|&major| version.major > u64::from(major))
+    {
+        let message = trf!(
+            "Repair the incomplete .NET host in {path} and try again.",
+            path = crate::path_display::display_path(
+                &dotnet.join("host/fxr").join(version.to_string())
+            )
+        );
+        anyhow::bail!(message);
+    }
     let mut newest = std::collections::BTreeMap::new();
-    for (dir, files) in FRAMEWORKS {
+    for (dir, _) in FRAMEWORKS {
         let Ok(entries) = std::fs::read_dir(dotnet.join(dir)) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let Some(version) = name.to_str().and_then(parse_dotnet_version) else {
+            let Some(version) = name
+                .to_str()
+                .filter(|name| !name.contains('-'))
+                .and_then(parse_dotnet_version)
+            else {
                 continue;
             };
-            // Applications prefer release frameworks, even when a newer
-            // preview is present. The native host loads the newest fxr
-            // first, including previews, so a broken newer fxr still blocks it.
-            if name.as_encoded_bytes().contains(&b'-')
-                && (dir != "host/fxr" || framework_ready(&entry.path(), files))
-            {
-                continue;
-            }
             let current = newest.entry(version.0).or_insert(version);
             *current = (*current).max(version);
         }
     }
-    newest
+    Ok(newest
         .into_values()
         .filter(|&(major, minor, patch)| {
-            // A preview with the same version number cannot satisfy a release request.
             let name = format!("{major}.{minor}.{patch}");
-            FRAMEWORKS
-                .iter()
-                .all(|(dir, files)| framework_ready(&dotnet.join(dir).join(&name), files))
+            broken.as_ref().is_none_or(|v| v.major != u64::from(major))
+                && FRAMEWORKS
+                    .iter()
+                    .all(|(dir, files)| framework_ready(&dotnet.join(dir).join(&name), files))
         })
-        .collect()
+        .collect())
 }
 
 /// .NET Desktop Runtime majors SA Mod Manager needs that the prefix lacks.
 fn missing_dotnet_majors(prefix: &Path) -> Vec<u32> {
-    let installed = installed_dotnet_versions(prefix);
+    let installed = installed_dotnet_versions(prefix).unwrap_or_default();
     DOTNET_DESKTOP_MAJORS
         .into_iter()
         .filter(|major| !installed.iter().any(|version| version.0 == *major))
@@ -139,9 +173,9 @@ fn missing_dotnet_majors(prefix: &Path) -> Vec<u32> {
 fn dotnet_majors_to_install(
     prefix: &Path,
     latest: impl Fn(u32) -> Option<DotnetVersion>,
-) -> Vec<u32> {
-    let installed = installed_dotnet_versions(prefix);
-    DOTNET_DESKTOP_MAJORS
+) -> Result<Vec<u32>> {
+    let installed = installed_dotnet_versions(prefix)?;
+    Ok(DOTNET_DESKTOP_MAJORS
         .into_iter()
         .filter(|major| {
             let newest = installed
@@ -154,7 +188,7 @@ fn dotnet_majors_to_install(
                 Some(newest) => latest(*major).is_some_and(|latest| latest > newest),
             }
         })
-        .collect()
+        .collect())
 }
 
 /// Microsoft's release metadata for a .NET major, listing its latest patch.
@@ -265,7 +299,7 @@ fn install_from_staging(prefix: &Path, installer_dir: &Path) -> Result<()> {
             })
             .ok()
     };
-    for major in dotnet_majors_to_install(prefix, latest) {
+    for major in dotnet_majors_to_install(prefix, latest)? {
         tracing::info!("Installing the latest .NET Desktop Runtime {major}...");
         install_dotnet_major(major, installer_dir, &dotnet_dir(prefix))?;
         anyhow::ensure!(
@@ -369,7 +403,7 @@ fn install_missing(from: &Path, to: &Path) -> Result<()> {
 }
 
 fn move_if_new(from: &Path, to: &Path) -> Result<()> {
-    // An interrupted write can leave an empty DLL in the selected patch.
+    // An interrupted write can leave an empty DLL or dependency manifest.
     // Replace the directory entry, never truncate a linked file in place.
     let replace = match to.symlink_metadata() {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
@@ -377,9 +411,9 @@ fn move_if_new(from: &Path, to: &Path) -> Result<()> {
             let meta = existing?;
             meta.is_file()
                 && meta.len() == 0
-                && to
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+                && FRAMEWORKS
+                    .iter()
+                    .any(|(_, files)| files.iter().any(|file| to.ends_with(file)))
                 && !meta.permissions().readonly()
         }
     };
@@ -491,6 +525,62 @@ mod tests {
     }
 
     #[test]
+    fn shadow_runtime_requires_the_framework_dependency_manifests() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let prefix = tmp.path();
+        add_runtime(prefix, "8.0.5");
+        add_runtime(prefix, "10.0.3");
+        let shared = dotnet_dir(prefix).join("shared");
+        for framework in ["Microsoft.NETCore.App", "Microsoft.WindowsDesktop.App"] {
+            let manifest = shared
+                .join(framework)
+                .join("8.0.5")
+                .join(format!("{framework}.deps.json"));
+            fs::write(&manifest, "{}")?;
+            assert!(is_dotnet_installed(prefix));
+            fs::remove_file(&manifest)?;
+            assert_eq!(missing_dotnet_majors(prefix), [8]);
+            let staged = tmp.path().join("staged");
+            write_test_frameworks(&staged, "8.0.5")?;
+            move_dotnet_into_place(&staged, &dotnet_dir(prefix))?;
+            assert!(!fs::read(&manifest)?.is_empty());
+            fs::write(&manifest, [])?;
+            assert_eq!(missing_dotnet_majors(prefix), [8]);
+            write_test_frameworks(&staged, "8.0.5")?;
+            move_dotnet_into_place(&staged, &dotnet_dir(prefix))?;
+            assert!(is_dotnet_installed(prefix));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_runtime_checks_the_newest_host_across_major_versions() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let prefix = tmp.path();
+        add_runtime(prefix, "8.0.5");
+        add_runtime(prefix, "10.0.3");
+        let hosts = dotnet_dir(prefix).join("host/fxr");
+        fs::create_dir_all(hosts.join("11.0.0-preview.1"))?;
+        assert!(!is_dotnet_installed(prefix));
+        let error =
+            install_from_staging(prefix, &tmp.path().join("staging")).expect_err("newer host");
+        assert!(error.to_string().contains("11.0.0-preview.1"));
+        fs::create_dir_all(hosts.join("11.0.0-preview.10"))?;
+        fs::write(hosts.join("11.0.0-preview.10/hostfxr.dll"), "newest")?;
+        fs::create_dir_all(hosts.join("11.0.0-preview.2"))?;
+        fs::create_dir_all(hosts.join("8.0.6-preview.1"))?;
+        fs::write(hosts.join("12.0.0-preview.1"), "not a directory")?;
+        assert!(is_dotnet_installed(prefix));
+        fs::create_dir_all(hosts.join("11.0.0"))?;
+        assert!(!is_dotnet_installed(prefix));
+        fs::write(hosts.join("11.0.0/hostfxr.dll"), "release")?;
+        assert!(is_dotnet_installed(prefix));
+        Ok(())
+    }
+
+    #[test]
     fn shadow_newer_previews_do_not_hide_complete_releases() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let prefix = tmp.path();
@@ -498,7 +588,7 @@ mod tests {
         add_runtime(prefix, "10.0.3");
         add_runtime(prefix, "10.0.4-preview.1");
         assert!(is_dotnet_installed(prefix));
-        assert!(dotnet_majors_to_install(prefix, |_| None).is_empty());
+        assert!(dotnet_majors_to_install(prefix, |_| None)?.is_empty());
         let fxr = dotnet_dir(prefix).join("host/fxr/10.0.4-preview.1/hostfxr.dll");
         std::fs::remove_file(fxr)?;
         assert_eq!(missing_dotnet_majors(prefix), [10]);
@@ -706,13 +796,15 @@ case "$archive" in
     */dotnet-runtime-*)
         mkdir -p "$dest/host/fxr/$version" "$dest/shared/Microsoft.NETCore.App/$version"
         echo "$version" > "$dest/host/fxr/$version/hostfxr.dll"
-        for file in coreclr.dll hostpolicy.dll System.Private.CoreLib.dll; do
+        for file in coreclr.dll hostpolicy.dll System.Private.CoreLib.dll \
+                    Microsoft.NETCore.App.deps.json Microsoft.NETCore.App.runtimeconfig.json; do
             echo "$version" > "$dest/shared/Microsoft.NETCore.App/$version/$file"
         done
         echo "$version" > "$dest/dotnet.exe" ;;
     */windowsdesktop-runtime-*)
         mkdir -p "$dest/shared/Microsoft.WindowsDesktop.App/$version"
-        for file in PresentationFramework.dll System.Windows.Forms.dll; do
+        for file in PresentationFramework.dll System.Windows.Forms.dll \
+                    Microsoft.WindowsDesktop.App.deps.json Microsoft.WindowsDesktop.App.runtimeconfig.json; do
             echo "$version" > "$dest/shared/Microsoft.WindowsDesktop.App/$version/$file"
         done ;;
 esac
@@ -1106,8 +1198,8 @@ esac
     }
 
     #[test]
-    fn newer_patches_are_installed_and_unknown_latest_keeps_what_is_there() {
-        let tmp = tempfile::tempdir().unwrap();
+    fn newer_patches_are_installed_and_unknown_latest_keeps_what_is_there() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
         add_runtime(tmp.path(), "8.0.31");
         add_runtime(tmp.path(), "10.0.10");
         add_runtime(tmp.path(), "10.0.9");
@@ -1117,13 +1209,14 @@ esac
             _ => Some((10, 0, 12)),
         };
         // 10.0.12 is newer than the newest installed 10.x; 8 is current.
-        assert_eq!(dotnet_majors_to_install(tmp.path(), latest), vec![10]);
+        assert_eq!(dotnet_majors_to_install(tmp.path(), latest)?, vec![10]);
         // Offline: keep what is installed.
-        assert!(dotnet_majors_to_install(tmp.path(), |_| None).is_empty());
+        assert!(dotnet_majors_to_install(tmp.path(), |_| None)?.is_empty());
         // A missing major is installed without asking.
-        let empty = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir()?;
         add_runtime(empty.path(), "10.0.12");
-        assert_eq!(dotnet_majors_to_install(empty.path(), |_| None), vec![8]);
+        assert_eq!(dotnet_majors_to_install(empty.path(), |_| None)?, vec![8]);
+        Ok(())
     }
 
     #[test]

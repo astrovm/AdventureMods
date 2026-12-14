@@ -1734,3 +1734,36 @@ fn shadow_queued_start_presses_cannot_install_before_showing_mod_selection() -> 
     view.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Shadow Reloaded");
     Ok(())
 }
+
+#[test]
+fn shadow_keeps_the_copy_chosen_before_the_rescan_finishes() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&[]);
+    let native = &fixture.library;
+    std::fs::create_dir_all(native)?;
+    std::fs::write(native.join("ShadowRecomp"), b"\x7fELF")?;
+    let flatpak = native.join(shadow::FLATPAK_DATA);
+    std::fs::create_dir_all(flatpak.join("game"))?;
+    let mut services = fixture.services();
+    services.detect_games = |grants| DetectionResult {
+        games: shadow::detect(None, grants),
+        ..Default::default()
+    };
+    let mut view = harness(AdventureModsApp::new(services, Some(fixture.settings())));
+    run_until(&mut view, "initial scan", scanned);
+    let app = view.state_mut();
+    app.folder_chosen(&FolderRequest::Shadow, Some(flatpak.clone()));
+    app.close_setup();
+    let (_delayed, result) = std::sync::mpsc::channel();
+    app.scan = Some(Scan {
+        id: app.latest_scan,
+        result,
+    });
+    view.run_steps(3);
+    press(&mut view, "Set Up");
+    assert!(view.state().scanning());
+    assert_eq!(
+        view.state().setup.as_ref().expect("setup").game().path,
+        flatpak
+    );
+    Ok(())
+}

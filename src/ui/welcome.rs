@@ -184,8 +184,6 @@ pub struct WelcomeScreen {
     result: Option<DetectionResult>,
     cards: Vec<GameCard>,
     install_picker: Option<(usize, ChoiceDialog)>,
-    /// A folder the user just chose takes priority over the old card on rescan.
-    pub(super) chosen_shadow_folder: Option<PathBuf>,
     /// The game in focus: its tile is large and its buttons show.
     selected: usize,
     /// Focus the selected game's main button on the next frame.
@@ -197,16 +195,30 @@ pub struct WelcomeScreen {
 }
 
 impl WelcomeScreen {
+    // Back can show the card before the next scan completes. Point it at
+    // the chosen installation immediately, including when it is a new grant.
+    pub(super) fn choose_shadow_folder(&mut self, folder: PathBuf) {
+        if let Some(card) = self
+            .cards
+            .iter_mut()
+            .find(|card| card.kind == GameKind::Shadow)
+        {
+            let host = shadow::host_path(&folder);
+            card.options
+                .retain(|candidate| shadow::host_path(candidate.path()) != host);
+            card.options.push(GameInstallOption::Detected(folder));
+            card.state = CardState::Detected;
+            card.select(card.options.len() - 1);
+        }
+    }
+
     pub fn set_result(&mut self, result: DetectionResult) {
         // Keep the install each card had chosen, when it is still there.
-        let mut previous: HashMap<_, _> = self
+        let previous: HashMap<_, _> = self
             .cards
             .iter()
             .filter_map(|card| Some((card.kind, card.selected_option()?.clone())))
             .collect();
-        if let Some(folder) = self.chosen_shadow_folder.take() {
-            previous.insert(GameKind::Shadow, GameInstallOption::Detected(folder));
-        }
         self.cards = build_game_cards(&result);
         if self.result.is_none() {
             // Start on the first game there is something to do with.
