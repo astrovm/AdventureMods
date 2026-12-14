@@ -48,6 +48,12 @@ git -C "$repo" -c user.name=t -c user.email=t@example.com -c core.hooksPath=/dev
 expect_code 0 mutants scripts/mutants.sh diff main
 grep -q 'No source changes to mutate' "$work/output" || fail 'no message for an empty diff'
 [[ ! -s $work/calls ]] || fail 'cargo ran with nothing to mutate'
+expect_code 0 mutants env MUTANTS_OUTPUT=build/empty scripts/mutants.sh diff main 0/1
+[[ $(cat "$repo/build/empty/mutants.out/mutants.json") == '[]' ]] || fail 'missing empty inventory'
+for list in caught missed timeout unviable; do
+    file="$repo/build/empty/mutants.out/$list.txt"
+    [[ -f $file && ! -s $file ]] || fail "missing empty $list report"
+done
 
 # Only changed Rust files of src/ go to cargo-mutants, nested ones included.
 printf 'fn a() { 1; }\n' >"$repo/src/a.rs"
@@ -67,7 +73,9 @@ grep -q 'tests/t.rs' "$diff" && fail 'a test file in the diff'
 grep -q 'notes.md' "$diff" && fail 'markdown in the diff'
 
 # CI mutates in place; the output directory can move.
-expect_code 0 mutants env CI=true MUTANTS_OUTPUT=build/other scripts/mutants.sh diff main
+expect_code 0 mutants env CI=true MUTANTS_OUTPUT=build/other scripts/mutants.sh diff main 2/6
+grep -Fq -- '--shard 2/6 --sharding round-robin' "$work/calls" || fail 'diff ignored the part'
+grep -Fq -- '--in-diff build/other/changes.diff' "$work/calls" || fail 'part lost the diff'
 grep -Fq -- '--in-place' "$work/calls" || fail 'no --in-place in CI'
 grep -Fq -- '--output build/other' "$work/calls" || fail 'output directory ignored'
 
@@ -102,12 +110,33 @@ comment() {
     : >"$work/calls"
     printf '%s' "$1" >"$work/old"
     env PATH="$work/bin:$PATH" GH_CALLS="$work/calls" GH_OLD="$work/old" GITHUB_REPOSITORY=o/r PR=7 RUN=https://run \
-        FORK="${2:-false}" GITHUB_STEP_SUMMARY="$work/summary" "$root/scripts/mutants-comment.sh" "$results"
+        FORK="${2:-false}" GITHUB_STEP_SUMMARY="$work/summary" "$root/scripts/mutants-comment.sh" "$results" "${@:3}"
 }
 comment ''
 grep -q '^api repos/o/r/issues/7/comments -f body=<!-- mutants -->' "$work/calls" || fail 'no new comment'
 grep -q '2 of 3 changes caught by a test' "$work/calls" || fail 'wrong tally'
 grep -q 'a.rs:1:1: replace f with g' "$work/calls" || fail 'lived mutant not listed'
+# A large change still produces a single report. The weekly trial is separate.
+mkdir "$results"/mutants-changed-code-{0,1}
+for part in 0 1; do
+    touch "$results/mutants-changed-code-$part"/{caught,missed,timeout,unviable}.txt
+done
+cp "$results"/{caught,missed}.txt "$results/mutants-changed-code-0/"
+printf 'b.rs:2:1: three\n' >"$results/mutants-changed-code-1/caught.txt"
+printf 'b.rs:1:1: stuck\n' >"$results/mutants-changed-code-1/timeout.txt"
+comment '' false 2
+grep -q '3 of 5 changes caught by a test' "$work/calls" || fail 'incomplete combined tally'
+grep -q 'b.rs:1:1: stuck' "$work/calls" || fail 'timeout missing from combined report'
+grep -q 'a.rs:1:1: replace f with g' "$work/calls" || fail 'first part missing'
+comment '' false 1
+grep -q '2 of 3 changes caught by a test' "$work/calls" || fail 'wrong single-part tally'
+expect_code 1 comment '' false 3
+[[ ! -s $work/calls ]] || fail 'commented after losing a part'
+rm "$results/mutants-changed-code-0/missed.txt"
+expect_code 1 comment '' false 2
+[[ ! -s $work/calls ]] || fail 'commented with incomplete results'
+expect_code 1 comment '' false 0
+expect_code 1 comment '' false ''
 comment 99
 grep -q '^api -X PATCH repos/o/r/issues/comments/99 -f body=' "$work/calls" || fail 'comment not edited'
 comment '' true

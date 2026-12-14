@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
 # Keep one comment on the pull request listing the mutants no test caught
 # (what scripts/mutants.sh found), and delete it once every one is caught.
-# Usage: scripts/mutants-comment.sh RESULTS
+# Usage: scripts/mutants-comment.sh RESULTS [NUMBER_OF_PARTS]
 # Needs GH_TOKEN, GITHUB_REPOSITORY, PR and RUN; FORK=true only summarizes.
 set -euo pipefail
-results=${1:?Usage: scripts/mutants-comment.sh RESULTS}
+results=${1:?Usage: scripts/mutants-comment.sh RESULTS [NUMBER_OF_PARTS]}
+if (( $# > 1 )); then
+    [[ $2 =~ ^[1-9][0-9]*$ ]] || { echo "Invalid part count: $2" >&2; exit 1; }
+    combined=$(mktemp -d)
+    trap 'rm -rf "$combined"' EXIT
+    # Read every expected file before changing the comment. A partial run
+    # must never clear a previous report or appear to have caught everything.
+    for ((part = 0; part < $2; part++)); do
+        for list in caught missed timeout unviable; do
+            cat "$results/mutants-changed-code-$part/$list.txt" >>"$combined/$list.txt"
+        done
+    done
+    results=$combined
+fi
 marker='<!-- mutants -->'
 # Sorted by file, then line, the same in every locale, so a cut list always
 # keeps the first rows.
