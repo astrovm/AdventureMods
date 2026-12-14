@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{config, shadow_catalog};
-use crate::steam::library;
+use crate::steam::shadow;
 use crate::{tr, trf};
 
 const MANAGER: &str = "Profiles.json";
@@ -59,8 +59,8 @@ struct Profile {
 }
 
 fn new_profile(game: &Path) -> Profile {
-    let host = library::portal_host_path(game);
-    let wine = config::linux_to_wine_path(host.as_deref().unwrap_or(game));
+    let host = shadow::host_path(game);
+    let wine = config::linux_to_wine_path(&host);
     Profile {
         mods: Mods::default(),
         settings: BTreeMap::from([

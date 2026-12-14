@@ -801,6 +801,13 @@ fn prefetched_archives() -> &'static std::sync::Mutex<PrefetchedArchives> {
     PREFETCHED.get_or_init(Default::default)
 }
 
+pub(super) fn forget_prefetched_archives(game_path: &Path) {
+    prefetched_archives()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(path, _, _), _| path != game_path);
+}
+
 /// The prefetched archive for `mod_entry`, if it is still in the cache. The
 /// install then uses it without asking the source again, so a lookup that
 /// fails the second time cannot undo a finished download.

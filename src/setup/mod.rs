@@ -17,19 +17,32 @@ pub mod types;
 /// retries and archive extraction. Keep the directory open until the last user
 /// finishes, even if the original path is replaced while a download is pending.
 #[derive(Clone)]
-pub(crate) struct GameRoot {
+pub(crate) struct GameRoot(std::sync::Arc<GameDirectory>);
+
+struct GameDirectory {
     path: std::path::PathBuf,
-    _handle: Option<std::sync::Arc<std::fs::File>>,
+    handle: Option<std::fs::File>,
+}
+
+impl Drop for GameDirectory {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            // A cancelled install may still have a prefetch worker. Discard
+            // its entries after the last worker exits, while the file is
+            // still open and its /proc path cannot be reused by another game.
+            common::forget_prefetched_archives(&self.path);
+        }
+    }
 }
 
 impl GameRoot {
     pub(crate) fn open(game: &crate::steam::game::Game) -> anyhow::Result<Self> {
         use std::os::fd::AsRawFd;
         let Some(location) = &game.shadow_location else {
-            return Ok(Self {
+            return Ok(Self(std::sync::Arc::new(GameDirectory {
                 path: game.path.clone(),
-                _handle: None,
-            });
+                handle: None,
+            })));
         };
         game.verify_location()?;
         let handle = shadow_profile::open_dir(&game.path)?;
@@ -41,13 +54,13 @@ impl GameRoot {
             handle.as_raw_fd()
         ));
         location.verify(&game.path, &path)?;
-        Ok(Self {
+        Ok(Self(std::sync::Arc::new(GameDirectory {
             path,
-            _handle: Some(std::sync::Arc::new(handle)),
-        })
+            handle: Some(handle),
+        })))
     }
 
     pub(crate) fn path(&self) -> &std::path::Path {
-        &self.path
+        &self.0.path
     }
 }
