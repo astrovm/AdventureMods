@@ -1571,12 +1571,12 @@ fn prefetched_archives_install_without_downloading_again() {
 fn shadow_drops_abandoned_downloads_before_reusing_a_directory_descriptor() -> Result<()> {
     use crate::external::test_http::{Reply, serve};
     use crate::setup::GameRoot;
+    use crate::test_env::set_var;
 
     let _guard = crate::test_env::lock();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (base, _) = serve(|_| Reply::ok("download"));
-    let url = Box::leak(format!("{base}/prefetch.7z").into_boxed_str());
-    let entry = update_test_mod(url);
+    let entry = update_test_mod("prefetch.7z");
     let temp = tempfile::tempdir()?;
     let open = |name: &str| -> Result<GameRoot> {
         let path = temp.path().join(name);
@@ -1588,17 +1588,27 @@ fn shadow_drops_abandoned_downloads_before_reusing_a_directory_descriptor() -> R
     let worker = a.clone();
     let old_key = a.path().to_owned();
     drop(a);
-    prefetch_mod_archive(worker.path(), &entry, None)?;
-    prefetch_mod_archive(b.path(), &entry, None)?;
+    let key = "ADVENTURE_MODS_DIRECT_URL_BASE_OVERRIDE";
+    let previous = std::env::var_os(key);
+    set_var(key, Some(format!("{base}/")));
+    let downloads = prefetch_mod_archive(worker.path(), &entry, None)
+        .and_then(|()| prefetch_mod_archive(b.path(), &entry, None));
+    set_var(key, previous);
+    downloads?;
+
+    // Cancellation must still clean up the abandoned record after a crash.
+    crash_with_prefetch_lock();
     drop(worker);
+    prefetched_archives().clear_poison();
 
     // The next installation can receive exactly this /proc path. Its
     // prefetch may skip the download because the mod is already current.
     let abandoned = take_prefetched_archive(&old_key, &entry);
     let active = take_prefetched_archive(b.path(), &entry);
-    std::fs::remove_file(cached_archive_path(url))?;
+    let url = format!("{base}/prefetch.7z");
+    std::fs::remove_file(cached_archive_path(&url))?;
     assert!(abandoned.is_none());
-    assert_eq!(active.map(|(source, _)| source), Some(url.to_owned()));
+    assert_eq!(active.map(|(source, _)| source), Some(url));
     Ok(())
 }
 
@@ -2261,6 +2271,19 @@ fn install_mod_passes_through_archives_with_their_own_folder() {
     assert!(installed.join("mod.version").is_file());
 }
 
+fn crash_with_prefetch_lock() {
+    // A thread panics while holding the record of prefetched archives.
+    let crashed = std::thread::spawn(|| {
+        let _held = prefetched_archives()
+            .lock()
+            .expect("prefetch lock before crash");
+        panic!("installer thread crashed");
+    })
+    .join();
+    assert!(crashed.is_err());
+    assert!(prefetched_archives().is_poisoned());
+}
+
 #[test]
 fn prefetched_archives_survive_a_crashed_installer_thread() {
     use crate::external::test_http::{Reply, serve};
@@ -2278,14 +2301,7 @@ fn prefetched_archives_survive_a_crashed_installer_thread() {
         std::env::set_var("ADVENTURE_MODS_CACHE_DIR", tmp.path().join("cache"));
     }
 
-    // A thread panics while holding the record of prefetched archives.
-    let crashed = std::thread::spawn(|| {
-        let _held = prefetched_archives().lock().unwrap();
-        panic!("installer thread crashed");
-    })
-    .join();
-    assert!(crashed.is_err());
-    assert!(prefetched_archives().is_poisoned());
+    crash_with_prefetch_lock();
 
     let mod_entry = update_test_mod(url);
     crate::setup::pipeline::prefetch_mod_archives(
