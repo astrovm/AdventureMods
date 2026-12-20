@@ -1806,6 +1806,65 @@ fn the_real_mod_installer_reports_pipeline_errors() {
 }
 
 #[test]
+fn a_failed_preview_stops_spinning_and_keeps_the_badge_inside_the_picture() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut harness = harness(flow(GameKind::SADX, dir.path(), work()));
+    act(&mut harness, SetupFlow::on_next);
+    let picture = harness.state().flow.preview_entry().unwrap().pictures[0];
+    let mut images = ImageCache::with_decoder(&harness.ctx, |_| anyhow::bail!("bad image"));
+    images.load_now(&harness.ctx, picture);
+    harness.state_mut().images = Some(images);
+    harness.run_steps(2);
+
+    assert!(
+        harness
+            .query_by_role(egui::accesskit::Role::ProgressIndicator)
+            .is_none()
+    );
+    let shapes = &harness.output().shapes;
+    let badge = shapes
+        .iter()
+        .find_map(|clip| match &clip.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Before" => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("before badge");
+    assert!(shapes.iter().any(|clip| matches!(&clip.shape,
+        egui::Shape::Rect(panel) if panel.fill == theme::CARD && panel.rect.contains_rect(badge)
+    )));
+}
+
+#[test]
+fn the_previous_button_wraps_to_the_last_dot_of_a_multi_page_preview() {
+    let dir = game_dir(&["proton-ready"]);
+    let mut harness = harness(flow(GameKind::SADX, dir.path(), work()));
+    act(&mut harness, SetupFlow::on_next);
+    let mods = common::recommended_mods_for_game(GameKind::SADX);
+    let index = mods
+        .iter()
+        .position(|entry| entry.pictures.len() > 2)
+        .unwrap();
+    act(&mut harness, |flow| flow.show_preview(Some(index)));
+    press(&mut harness, "‹");
+    let last = mods[index].pictures.len() - 1;
+    assert_eq!(harness.state().flow.preview.page, last);
+    let dots: Vec<_> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clip| match &clip.shape {
+            egui::Shape::Circle(dot) if dot.radius == 5.0 => Some(dot.fill),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dots.len(), last + 1);
+    assert_eq!(dots[last], theme::TEXT);
+    assert_eq!(dots[..last], vec![theme::CARD_RAISED; last]);
+}
+
+#[test]
 fn page_buttons_keep_their_ids_while_the_picture_loads() {
     let dir = game_dir(&["proton-ready"]);
     let mut harness = harness(flow(GameKind::SADX, dir.path(), work()));

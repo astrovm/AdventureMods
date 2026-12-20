@@ -63,6 +63,7 @@ expect_code 0 mutants scripts/mutants.sh diff main
 grep -Fq 'mutants --test-tool nextest' "$work/calls" || fail 'not run with nextest'
 grep -Fq -- '--cargo-arg=--lib' "$work/calls" || fail 'library unit tests missing'
 grep -Fq -- '--cargo-arg=--bins' "$work/calls" || fail 'binary unit tests missing'
+grep -Fq -- '--cargo-arg=--test=startup' "$work/calls" || fail 'entry point test missing'
 grep -Fq -- '--in-diff build/mutants/changes.diff' "$work/calls" || fail 'no --in-diff'
 grep -Fq -- '--baseline skip' "$work/calls" || fail 'baseline not skipped'
 grep -Fq -- '--in-place' "$work/calls" && fail 'in-place outside CI'

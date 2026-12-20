@@ -55,6 +55,11 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases translate="no">
+    <release version="1.4.1" date="2026-12-19">
+      <description>
+        <p>Improved automated checks for startup, the download cache, installation progress and mod previews.</p>
+      </description>
+    </release>
     <release version="1.4.0" date="2026-12-13">
       <description>
         <p>Set up Shadow Recompiled with nine mods and two presets. The game runs natively. A separate Steam shortcut opens SA Mod Manager with Proton 10.0.</p>

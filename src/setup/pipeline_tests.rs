@@ -235,6 +235,12 @@ fn preinstalled_mod_reports_started_finished_and_config_events() {
     let mut events = Vec::new();
 
     install(dir.path(), &[&entry], |progress| {
+        if let InstallProgress::Finished {
+            completed, total, ..
+        } = progress
+        {
+            assert_eq!((completed, total), (1, 1));
+        }
         events.push(event_name(&progress));
         Ok(())
     })
