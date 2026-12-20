@@ -1103,22 +1103,21 @@ fn replace_mod_dir(content_root: &Path, dest: &Path) -> Result<()> {
 }
 
 fn download_cache_dir() -> std::path::PathBuf {
+    #[cfg(not(test))]
+    let default = default_cache_dir();
+    // Unit tests must never write to the user's real download cache.
+    #[cfg(test)]
+    let default = Some(std::env::temp_dir().join("adventure-mods-tests"));
+
     std::env::var_os("ADVENTURE_MODS_CACHE_DIR")
         .map(std::path::PathBuf::from)
-        .or(default_cache_dir())
+        .or(default)
         .unwrap_or_else(std::env::temp_dir)
         .join("downloads")
 }
 
-#[cfg(not(test))]
 fn default_cache_dir() -> Option<std::path::PathBuf> {
     dirs::cache_dir().map(|dir| dir.join("adventure-mods"))
-}
-
-/// Tests must not write to the user's real download cache.
-#[cfg(test)]
-fn default_cache_dir() -> Option<std::path::PathBuf> {
-    Some(std::env::temp_dir().join("adventure-mods-tests"))
 }
 
 fn cached_archive_path(url: &str) -> std::path::PathBuf {

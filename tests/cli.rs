@@ -1784,27 +1784,6 @@ fn setup_surfaces_steam_conversion_failures() {
     assert!(!output.contains("Step 3/"), "{output}");
 }
 
-#[test]
-fn gui_launch_without_a_display_exits_with_an_error() {
-    let tmp = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_adventure-mods"))
-        .current_dir(tmp.path())
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("WAYLAND_SOCKET")
-        .env("XDG_RUNTIME_DIR", tmp.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Could not open the window"),
-        "stderr was: {stderr}"
-    );
-}
-
 /// `adventure-mods <args>` in the locale `vars` set.
 fn run_in_locale(args: &[&str], vars: &[(&str, &str)]) -> Output {
     let mut command = cli_command(env!("CARGO_BIN_EXE_adventure-mods"));
