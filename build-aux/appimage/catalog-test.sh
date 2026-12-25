@@ -44,6 +44,19 @@ if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${ALLOW_HOST_CHANGES:-}" != 1 ]; then
 	echo "This test changes the host as root. Run it on GitHub Actions, or set ALLOW_HOST_CHANGES=1 on a throwaway machine." >&2
 	exit 2
 fi
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# Downloads fail now and then, and the catalog's own do so without a message.
+retry() {
+	local delay
+	for delay in 2 5 15 30 0; do
+		"$@" >/dev/null && return
+		echo "Failed (exit $?): $*" >&2
+		sleep "$delay"
+	done
+	return 1
+}
+
 # Everything the test needs before it has an AppImage. $1 is the work folder.
 prepare() {
 	mkdir -p "$1/catalog"
@@ -55,8 +68,8 @@ prepare() {
 	git init -q
 	git sparse-checkout set --no-cone /code/ /.github/
 	git remote add origin https://github.com/AppImage/appimage.github.io
-	git fetch -q --depth 1 --filter=blob:none origin "$CATALOG_COMMIT"
-	git checkout -q FETCH_HEAD
+	retry git fetch -q --depth 1 --filter=blob:none origin "$CATALOG_COMMIT"
+	retry git checkout -q FETCH_HEAD
 	mkdir -p data database apps
 
 	echo "==> Installing the catalog's test packages"
@@ -65,13 +78,13 @@ prepare() {
 		echo "Found no package list in the catalog's test.yml" >&2
 		exit 1
 	fi
-	sudo apt-get update -qq
 	# shellcheck disable=SC2086 # The list is space-separated.
-	sudo apt-get install -y -qq --no-install-recommends $packages >/dev/null
+	sh "$script_dir/../ci-apt-install.sh" $packages >/dev/null
 	# worker.sh converts the desktop file with dv (dupervisor), as the catalog
 	# workflow installs it. It skips asar, which only Electron apps need.
-	sudo gem install dupervisor -v 1.0.5 >/dev/null
-	bash code/fetch-deps.sh >/dev/null
+	retry sudo gem install dupervisor -v 1.0.5
+	# It keeps the files it already has. -x shows which download failed.
+	retry bash -x code/fetch-deps.sh
 	cp -a deps/. .
 	# The catalog workflow stops when this fails, so this test stops too.
 	sudo bash code/prep-dummy-soundcard.sh >/dev/null

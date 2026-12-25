@@ -264,7 +264,11 @@ jobs:
           ARCH: ${{ matrix.variant.arch }}
         run: |
           runtime=$(python3 -c 'import json; print(json.load(open("build-aux/io.github.astrovm.AdventureMods.json"))["runtime-version"])')
-          commit=$(flatpak remote-info --show-commit flathub "runtime/org.freedesktop.Sdk.Extension.rust-stable/$ARCH/$runtime")
+          for delay in 2 5 15 30 0; do
+            commit=$(flatpak remote-info --show-commit flathub "runtime/org.freedesktop.Sdk.Extension.rust-stable/$ARCH/$runtime") && break
+            sleep "$delay"
+          done
+          [ -n "$commit" ]
           echo "rust=${commit:0:12}" >> "$GITHUB_OUTPUT"
         shell: bash
 
@@ -354,7 +358,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build-cache
-          key: appimage-${{ matrix.arch }}-${{ needs.changes.outputs.rust }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build-aux/build-tools.sh', 'build-aux/appimage/*') }}
+          key: appimage-${{ matrix.arch }}-${{ needs.changes.outputs.rust }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build-aux/build-tools.sh', 'build-aux/appimage/build-*.sh') }}
           restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-{0}-{1}-', matrix.arch, needs.changes.outputs.rust) || '' }}
 
       # The same Ubuntu 22.04 container as `make appimage`. The catalog test

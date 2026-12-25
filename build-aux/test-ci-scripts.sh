@@ -33,7 +33,7 @@ snap\ install* | *apt-get\ install* | sh\ -s*)
 		touch "$MEET/$$"
 		for _ in {1..100}; do
 			[ "$(find "$MEET" -type f | wc -l)" -ge 4 ] && exit 0
-			sleep 0.05
+			/bin/sleep 0.05
 		done
 		exit 8
 	fi
@@ -41,7 +41,10 @@ snap\ install* | *apt-get\ install* | sh\ -s*)
 esac
 SCRIPT
 fake curl <<<'exit 0'
-for name in node Xvfb; do fake "$name" <<<'exec sleep 60'; done
+for name in node Xvfb; do fake "$name" <<<'exec /bin/sleep 60'; done
+fake sleep <<'SCRIPT'
+echo "sleep $*" >>"$CALLS"
+SCRIPT
 for engine in docker podman; do
 	fake "$engine" <<'SCRIPT'
 echo "${0##*/}" >"$CALLS.engine"
@@ -52,10 +55,18 @@ done
 # A checkout brings the catalog's own scripts.
 fake git <<'SCRIPT'
 echo "git $*" >>"$CALLS"
+# shellcheck disable=SC2053 # $FAIL is a pattern.
+if [[ -n "${FAIL:-}" && "git $*" == $FAIL ]]; then exit 7; fi
 [ "$1" = checkout ] || exit 0
 mkdir -p code .github/workflows
 echo "        packages: ${PACKAGES-xvfb icewm}" >.github/workflows/test.yml
-echo 'mkdir deps; echo dependency >deps/tool' >code/fetch-deps.sh
+cat >code/fetch-deps.sh <<'DEPS'
+# Fails $BUSY times without a message, like the real one.
+echo fetch-deps >>"$CALLS"
+[ "$(grep -c fetch-deps "$CALLS")" -gt "${BUSY:-0}" ] || exit 8
+mkdir deps
+echo dependency >deps/tool
+DEPS
 echo 'n=$(basename "$1"); mkdir -p "database/$n"; cat tool >"database/$n/screenshot.png"; echo "WARNING: No appdata file present"' >code/worker.sh
 echo 'echo hint' >code/diagnose.sh
 SCRIPT
@@ -152,7 +163,7 @@ passed
 # With --prepare, the download comes first and the test does not repeat it.
 CATALOG_WORK="$prepared" run 0 bash "$catalog" --prepare
 called 'git fetch'
-called 'apt-get install -y -qq --no-install-recommends xvfb icewm'
+called 'apt-get install -y -q --no-install-recommends xvfb icewm'
 called 'gem install dupervisor'
 called 'bash code/prep-dummy-soundcard.sh'
 [ ! -e "$work/result" ] || fail 'the preparation ran the test'
@@ -164,12 +175,27 @@ passed
 CATALOG_WORK="$prepared" run 0 bash "$catalog" "$work/App.AppImage" App
 called 'git fetch'
 passed
+# A busy server gets five tries, and each failure is reported.
+BUSY=4 CATALOG_WORK="$prepared" run 0 bash "$catalog" --prepare
+[ "$(grep -c '^Failed (exit 8): bash -x code/fetch-deps.sh' "$work/output")" = 4 ] || fail 'did not report every failure'
+rm -r "$prepared"
+BUSY=5 CATALOG_WORK="$prepared" run 1 bash "$catalog" --prepare
+[ "$(grep ^sleep "$calls" | tr '\n' ' ')" = 'sleep 2 sleep 5 sleep 15 sleep 30 sleep 0 ' ] || fail 'wrong pauses between tries'
+[ ! -e "$prepared/ready" ] || fail 'ready without the downloads'
+rm -r "$prepared"
 # A preparation that fails is not used.
-for failure in 'apt-get install*' 'gem install*' 'bash code/prep-dummy-soundcard.sh'; do
-	FAIL="$failure" CATALOG_WORK="$prepared" run 7 bash "$catalog" --prepare
+while read -r status tries failure; do
+	FAIL="$failure" CATALOG_WORK="$prepared" run "$status" bash "$catalog" --prepare
+	[ "$(grep -c "$tries" "$calls")" = 5 ] || [ "$tries" = - ] || fail "not five tries: $failure"
 	[ ! -e "$prepared/ready" ] || fail "ready in spite of a failure: $failure"
 	rm -r "$prepared"
-done
+done <<'FAILURES'
+1 git.fetch git fetch*
+1 git.checkout git checkout*
+1 gem.install gem install*
+7 - *apt-get install*
+7 - bash code/prep-dummy-soundcard.sh
+FAILURES
 PACKAGES='' CATALOG_WORK="$prepared" run 1 bash "$catalog" --prepare
 [ ! -e "$prepared/ready" ] || fail 'ready without a package list'
 echo 'PASS CI scripts'
