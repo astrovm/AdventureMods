@@ -20,7 +20,8 @@ mkdir -p "$2/CPP/7zip/Bundles/Alone2/b/g"
 SCRIPT
 cat >"$work/bin/sha256sum" <<SCRIPT
 #!/bin/sh
-[ "\${1:-}" = -c ] && exit 0
+# Read the list like the real one: a closed pipe would fail the caller.
+[ "\${1:-}" = -c ] && exec cat >/dev/null
 exec $(command -v sha256sum) "\$@"
 SCRIPT
 cat >"$work/bin/make" <<'SCRIPT'
@@ -34,6 +35,10 @@ SCRIPT
 cat >"$work/bin/gcc" <<'SCRIPT'
 #!/bin/sh
 echo "gcc ${GCC_VERSION:-1}"
+SCRIPT
+cat >"$work/bin/uname" <<'SCRIPT'
+#!/bin/sh
+echo "${MACHINE:-x86_64}"
 SCRIPT
 chmod +x "$work/bin"/*
 cp "$script_dir/build-tools.sh" "$work/build-tools.sh"
@@ -69,9 +74,11 @@ build four CCACHE_DIR="$cache"
 expect three
 [ ! -s "$work/calls" ] || fail 'built tools it already had'
 
-# Another compiler, a changed script or a missing tool builds again.
+# Another compiler or machine, a changed script or a missing tool builds again.
 build five CCACHE_DIR="$cache" GCC_VERSION=2
 expect five
+build arm CCACHE_DIR="$cache" MACHINE=aarch64
+expect arm
 echo '# changed' >>"$work/build-tools.sh"
 build six CCACHE_DIR="$cache"
 expect six
