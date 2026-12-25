@@ -15,6 +15,22 @@ SEVENZIP_SHA256="9691944c0fe0d01bb49373a704fb983fd33bc98b1738695179dfbf99ac1734f
 HDIFFPATCH_URL="https://github.com/sisong/HDiffPatch/archive/refs/tags/v5.1.3.tar.gz"
 HDIFFPATCH_SHA256="435c46447e7a1ace0327b67da2ec50a06e7f02d19960a182b493ff2e3f91c2b0"
 
+# CI can keep the built tools between runs in $CCACHE_DIR/tools. The name covers
+# everything that changes them: this script, the compiler and the machine.
+cache=""
+if [ -n "${CCACHE_DIR:-}" ] && [ -d "$CCACHE_DIR/tools" ]; then
+	cache="$CCACHE_DIR/tools/$({
+		cat "$0"
+		gcc --version
+		uname -m
+	} | sha256sum | cut -d ' ' -f 1)"
+	if [ -x "$cache/7zz" ] && [ -x "$cache/hpatchz" ]; then
+		echo "==> Reusing 7-Zip and hpatchz"
+		install -Dm755 -t "$DEST_DIR" "$cache/7zz" "$cache/hpatchz"
+		exit 0
+	fi
+fi
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 jobs="$(nproc)"
@@ -41,3 +57,6 @@ make -C "$tmp/HDiffPatch" -j"$jobs" hpatchz LDEF=0 ZLIB=0 ZSTD=0 MD5=0 XXH=0 VCD
 
 install -Dm755 "$tmp/7zip/CPP/7zip/Bundles/Alone2/b/g/7zz" "$DEST_DIR/7zz"
 install -Dm755 "$tmp/HDiffPatch/hpatchz" "$DEST_DIR/hpatchz"
+if [ -n "$cache" ]; then
+	install -Dm755 -t "$cache" "$DEST_DIR/7zz" "$DEST_DIR/hpatchz"
+fi

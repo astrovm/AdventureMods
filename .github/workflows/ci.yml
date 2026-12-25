@@ -19,6 +19,14 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Pull requests can only restore caches saved on main, and one that saves its
+  # own pushes main's out of the 10 GB the repository gets. So only main saves.
+  SAVE_CACHES: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-ci' }}
+  # Nothing reads debug info here. Without it, builds are faster and their
+  # caches smaller.
+  CARGO_PROFILE_DEV_DEBUG: none
+
 jobs:
   # Pull requests that only touch docs or screenshots skip the build, test and
   # packaging jobs, and ones that don't touch the build skip packaging. Pushes,
@@ -32,7 +40,16 @@ jobs:
     outputs:
       code: ${{ steps.files.outputs.code }}
       packaging: ${{ steps.files.outputs.packaging }}
+      rust: ${{ steps.rust.outputs.date }}
     steps:
+      # A new Rust rebuilds every crate, so its release date is in the names of
+      # the package build caches.
+      - name: Find the Rust release
+        id: rust
+        run: |
+          date=$(curl -fsSL --retry 5 https://static.rust-lang.org/dist/channel-rust-stable-date.txt)
+          echo "date=$date" >> "$GITHUB_OUTPUT"
+
       - name: Check whether code changed
         id: files
         env:
@@ -66,12 +83,11 @@ jobs:
           echo "Build changed: $packaging"
 
   test:
-    # Pull requests and release/manual runs validate the tree. A merge to main
-    # does not need to repeat the PR validation that already required it.
-    # x86 runs the same tests in the coverage job.
+    # x86 runs the same tests in the coverage job. Both also run on main, to
+    # save the build cache pull requests start from.
     name: test (ARM)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04-arm
 
     steps:
@@ -84,7 +100,17 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Cargo build
+        id: cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ env.SAVE_CACHES }}
+
+      # When Cargo.lock changed, rust-cache removes every crate built more than
+      # a week ago, even ones still in use (Swatinem/rust-cache#408). Pull
+      # requests would then rebuild them all, so main saves a new build.
+      - name: Start the saved build clean
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: rm -rf target
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
@@ -131,7 +157,7 @@ jobs:
     # Runs every test on x86 and requires 100% line coverage. Formatting,
     # clippy and the build script tests run here too.
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
 
     steps:
@@ -146,7 +172,17 @@ jobs:
           components: clippy, rustfmt, llvm-tools-preview
 
       - name: Cache Cargo build
+        id: cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ env.SAVE_CACHES }}
+
+      # When Cargo.lock changed, rust-cache removes every crate built more than
+      # a week ago, even ones still in use (Swatinem/rust-cache#408). Pull
+      # requests would then rebuild them all, so main saves a new build.
+      - name: Start the saved build clean
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: rm -rf target
 
       - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
@@ -166,6 +202,8 @@ jobs:
         run: |
           sh build-aux/test-cargo-test.sh
           sh build-aux/test-cargo-build.sh
+          bash build-aux/test-build-tools.sh
+          sh build-aux/test-prune-build-cache.sh
           sh build-aux/test-cargo-version.sh
           sh build-aux/test-steam-manifest.sh
           sh build-aux/test-upload-snaps.sh
@@ -219,6 +257,29 @@ jobs:
           version=$(sh build-aux/cargo-version.sh)
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
+      - name: Find the Rust SDK version
+        id: sdk
+        env:
+          ARCH: ${{ matrix.variant.arch }}
+        run: |
+          runtime=$(python3 -c 'import json; print(json.load(open("build-aux/io.github.astrovm.AdventureMods.json"))["runtime-version"])')
+          commit=$(flatpak remote-info --show-commit flathub "runtime/org.freedesktop.Sdk.Extension.rust-stable/$ARCH/$runtime")
+          echo "rust=${commit:0:12}" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      # flatpak-builder's own state: downloads, the built tools, and the crates
+      # that cargo-build.sh keeps in the ccache folder.
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder
+          key: flatpak-${{ matrix.variant.arch }}-${{ steps.sdk.outputs.rust }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build-aux/*.json', 'build-aux/flatpak/7zip.json', 'build-aux/flatpak/hdiffpatch.json') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('flatpak-{0}-{1}-', matrix.variant.arch, steps.sdk.outputs.rust) || '' }}
+
+      - name: Keep compiled crates
+        run: mkdir -p .flatpak-builder/ccache/cargo-target
+
       - name: Build Flatpak
         uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         with:
@@ -230,7 +291,10 @@ jobs:
           repository-url: https://dl.flathub.org/repo/flathub.flatpakrepo
           upload-artifact: false
           run-tests: false
-          cache-key: flatpak-production-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build-aux/**') }}
+          # Turns on ccache's folder; the steps around this one save and restore.
+          cache: true
+          restore-cache: false
+          save-cache: false
 
       - name: Verify packaged application
         run: >-
@@ -243,6 +307,19 @@ jobs:
           lint="flatpak-builder-lint --exceptions --user-exceptions build-aux/flatpak/lint-exceptions.json"
           $lint manifest build-aux/io.github.astrovm.AdventureMods.json
           $lint builddir flatpak-production
+
+      - name: Prune build cache
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sh build-aux/prune-build-cache.sh .flatpak-builder/ccache
+          rm -rf .flatpak-builder/build
+
+      - name: Save build cache
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Upload Flatpak artifact
         if: startsWith(github.ref, 'refs/tags/')
@@ -258,22 +335,42 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64"]' || '["x86_64", "aarch64"]') }}
-    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-26.04' || 'ubuntu-26.04-arm' }}
+    # The AppImage catalog (appimage.github.io) tests every entry on Ubuntu
+    # 22.04, so the build that runs its test does too.
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-22.04' || 'ubuntu-26.04-arm' }}
+    timeout-minutes: 40
+    env:
+      BUILD_CACHE: ${{ github.workspace }}/build-cache
+      CATALOG_WORK: /tmp/appimage-catalog
+      # Starts and removes containers faster than the runner's Podman.
+      CONTAINER_ENGINE: docker
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Reuses crates compiled by earlier runs from GitHub's cache.
-      - name: Set up sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          version: v0.21.0
+          path: build-cache
+          key: appimage-${{ matrix.arch }}-${{ needs.changes.outputs.rust }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build-aux/build-tools.sh', 'build-aux/appimage/*') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-{0}-{1}-', matrix.arch, needs.changes.outputs.rust) || '' }}
 
-      # The same Ubuntu 22.04 container as `make appimage`.
+      # The same Ubuntu 22.04 container as `make appimage`. The catalog test
+      # needs a minute of downloads, so get them during the build.
       - name: Build AppImage
         env:
-          SCCACHE_GHA_ENABLED: "true"
-        run: bash build-aux/appimage/build-container.sh
+          CATALOG_TEST: ${{ matrix.arch == 'x86_64' }}
+        run: |
+          mkdir -p "$BUILD_CACHE/cargo-target" "$BUILD_CACHE/tools"
+          if [ "$CATALOG_TEST" = true ]; then
+            bash build-aux/appimage/catalog-test.sh --prepare > "$RUNNER_TEMP/catalog-prepare.log" 2>&1 &
+          fi
+          bash build-aux/appimage/build-container.sh
+          if [ "$CATALOG_TEST" = true ] && ! wait "$!"; then
+            cat "$RUNNER_TEMP/catalog-prepare.log"
+            exit 1
+          fi
 
       # The AppImage catalog opens the app on the oldest Ubuntu LTS in
       # standard support, with only a virtual X server. The window there
@@ -289,33 +386,32 @@ jobs:
           name: AdventureMods-AppImage-${{ matrix.arch }}
           path: appimage-build/*.AppImage*
 
-  # The AppImage catalog (appimage.github.io) runs its own test on every
-  # entry: lint, firejail, a screenshot and checks on it. This runs that test
-  # on its runner, so that a release does not fail there.
-  appimage-catalog:
-    needs: appimage
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Download AppImage
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: AdventureMods-AppImage-x86_64
-          path: appimage-build
-
+      # The catalog's own test: lint, firejail, a screenshot and checks on it.
+      # This runs it on its runner, so that a release does not fail there.
       - name: Run the AppImage catalog test
+        if: matrix.arch == 'x86_64'
+        timeout-minutes: 20
         run: bash build-aux/appimage/catalog-test.sh appimage-build/AdventureMods-*-x86_64.AppImage Adventure_Mods
 
       - name: Upload catalog test result
-        if: always()
+        if: always() && matrix.arch == 'x86_64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Outside the AdventureMods-AppImage-* pattern the release job downloads.
           name: appimage-catalog-test
           path: appimage-catalog-result
           if-no-files-found: ignore
+
+      - name: Prune build cache
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: sh build-aux/prune-build-cache.sh build-cache
+
+      - name: Save build cache
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   snap:
     needs: changes
@@ -331,24 +427,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          version: v0.21.0
+          path: build-cache
+          key: snap-${{ matrix.arch }}-${{ needs.changes.outputs.rust }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build-aux/build-tools.sh', 'build-aux/snap/snapcraft.yaml') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('snap-{0}-{1}-', matrix.arch, needs.changes.outputs.rust) || '' }}
+
+      - name: Install build tools
+        run: sh build-aux/snap/ci-setup.sh
 
       - name: Build Snap
         run: |
-          sh build-aux/ci-apt-install.sh
-          sudo snap install snapcraft --classic
-          sudo env \
-            RUSTC_WRAPPER="$SCCACHE_PATH" \
-            SCCACHE_GHA_ENABLED=true \
-            ACTIONS_CACHE_SERVICE_V2="$ACTIONS_CACHE_SERVICE_V2" \
-            ACTIONS_RESULTS_URL="$ACTIONS_RESULTS_URL" \
-            ACTIONS_RUNTIME_TOKEN="$ACTIONS_RUNTIME_TOKEN" \
-            snapcraft pack --destructive-mode
-          # Wait for the cache uploads, then show how many crates it reused.
-          sudo "$SCCACHE_PATH" --stop-server
+          mkdir -p build-cache/cargo-target build-cache/tools
+          sudo env CCACHE_DIR="$PWD/build-cache" snapcraft pack --destructive-mode
 
       - name: Install and test Snap
         env:
@@ -372,12 +465,25 @@ jobs:
           name: AdventureMods-Snap-${{ matrix.arch }}
           path: snap-artifact/*.snap
 
+      - name: Prune build cache
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo chown -R "$USER" build-cache
+          sh build-aux/prune-build-cache.sh build-cache
+
+      - name: Save build cache
+        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
   # The one check the ruleset requires: green when every job passed or was
   # skipped, red when any failed or was cancelled.
   ci:
     name: CI / Required
     if: always()
-    needs: [changes, test, translations, coverage, flatpak, appimage, appimage-catalog, snap]
+    needs: [changes, test, translations, coverage, flatpak, appimage, snap]
     runs-on: ubuntu-26.04
     steps:
       - name: Check job results
@@ -434,7 +540,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, coverage, appimage, appimage-catalog, snap, flatpak, create-release]
+    needs: [test, coverage, appimage, snap, flatpak, create-release]
     runs-on: ubuntu-26.04
     permissions:
       contents: write

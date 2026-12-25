@@ -61,3 +61,30 @@ test "$(stat -c %Y "$source_dir/src/config.rs")" = 0
 echo 'pub const PROFILE: &str = "development";' > "$build_dir/src/config.rs"
 build
 cmp "$build_dir/src/config.rs" "$source_dir/src/config.rs"
+
+# With a cache folder, the crates stay there. Without one, or when CCACHE_DIR
+# is only ccache's own folder, the build folder holds them.
+cat > "$bin_dir/cargo" <<'SCRIPT'
+#!/bin/sh
+set -eu
+echo "$CARGO_TARGET_DIR" > "$TEST_OUTPUT/target"
+echo "$CARGO_HOME" > "$TEST_OUTPUT/home"
+mkdir -p "$CARGO_TARGET_DIR/release"
+echo built > "$CARGO_TARGET_DIR/release/adventure-mods"
+SCRIPT
+expect_target() {
+    build
+    test "$(cat "$output_dir/target")" = "$1"
+    test "$(cat "$output_dir/home")" = "$1/cargo-home"
+    test "$(cat "$output_dir/binary")" = built
+}
+cache_dir="$tmp_dir/cache"
+(
+    unset CARGO_HOME CCACHE_DIR
+    expect_target "$build_dir/target"
+    mkdir -p "$cache_dir"
+    export CCACHE_DIR="$cache_dir"
+    expect_target "$build_dir/target"
+    mkdir -p "$cache_dir/cargo-target"
+    expect_target "$cache_dir/cargo-target"
+)

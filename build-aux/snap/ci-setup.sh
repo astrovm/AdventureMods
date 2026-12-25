@@ -1,0 +1,34 @@
+#!/bin/sh
+# Install what the Snap build needs on a CI runner. snapcraft installs the same
+# things one after the other, and each one mostly waits on the network, so get
+# them at the same time. snapcraft then finds them in place, and still installs
+# anything missing here.
+set -eu
+
+cd "$(dirname "$0")/../.."
+sh build-aux/ci-apt-install.sh
+
+logs="$(mktemp -d)"
+{ sudo snap install snapcraft --classic; } >"$logs/snapcraft" 2>&1 &
+snapcraft=$!
+# The SDK of the gnome extension, 650 MB.
+{ sudo snap install gnome-46-2404-sdk; } >"$logs/sdk" 2>&1 &
+sdk=$!
+# shellcheck disable=SC2046 # One package per word.
+sh build-aux/ci-apt-install.sh $(yq '.parts[]["build-packages"][]' build-aux/snap/snapcraft.yaml) \
+    >"$logs/packages" 2>&1 &
+packages=$!
+# snapcraft builds as root, so root gets the toolchain.
+{
+    curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs |
+        sudo sh -s -- -y --quiet --profile minimal
+} >"$logs/rust" 2>&1 &
+rust=$!
+
+status=0
+wait "$snapcraft" || status=$?
+wait "$sdk" || status=$?
+wait "$packages" || status=$?
+wait "$rust" || status=$?
+tail -n 5 "$logs"/*
+exit "$status"

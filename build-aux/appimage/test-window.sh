@@ -10,7 +10,7 @@ if [ ! -f "${1:-}" ]; then
 fi
 appimage="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 platform="${2:-}"
-engine="$(command -v podman || command -v docker)"
+engine="${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}"
 platform_args=()
 if [ -n "$platform" ]; then
 	platform_args=(--platform "$platform")

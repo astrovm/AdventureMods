@@ -29,6 +29,7 @@ appimage-build
 
 # Flatpak build
 .flatpak-builder
+build-cache
 build-dir
 repo
 
