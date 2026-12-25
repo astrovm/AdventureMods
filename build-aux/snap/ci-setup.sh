@@ -11,9 +11,12 @@ sh build-aux/ci-apt-install.sh
 logs="$(mktemp -d)"
 { sudo snap install snapcraft --classic; } >"$logs/snapcraft" 2>&1 &
 snapcraft=$!
-# The SDK of the gnome extension, 650 MB.
-{ sudo snap install gnome-46-2404-sdk; } >"$logs/sdk" 2>&1 &
-sdk=$!
+# The gnome extension's SDK, and the snaps the app gets its libraries from,
+# which snapcraft installs to leave those libraries out. 1.7 GB in all.
+{
+    sudo snap install gnome-46-2404-sdk gnome-46-2404 mesa-2404 gtk-common-themes
+} >"$logs/snaps" 2>&1 &
+snaps=$!
 # shellcheck disable=SC2046 # One package per word.
 sh build-aux/ci-apt-install.sh $(yq '.parts[]["build-packages"][]' build-aux/snap/snapcraft.yaml) \
     >"$logs/packages" 2>&1 &
@@ -27,7 +30,7 @@ rust=$!
 
 status=0
 wait "$snapcraft" || status=$?
-wait "$sdk" || status=$?
+wait "$snaps" || status=$?
 wait "$packages" || status=$?
 wait "$rust" || status=$?
 tail -n 5 "$logs"/*
