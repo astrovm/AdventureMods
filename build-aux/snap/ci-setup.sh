@@ -21,10 +21,12 @@ snaps=$!
 sh build-aux/ci-apt-install.sh $(yq '.parts[]["build-packages"][]' build-aux/snap/snapcraft.yaml) \
     >"$logs/packages" 2>&1 &
 packages=$!
-# snapcraft builds as root, so root gets the toolchain.
+# snapcraft builds as root, so root gets the toolchain. Not in a pipe, which
+# would hide a failed download.
+installer="$(mktemp)"
 {
-    curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs |
-        sudo sh -s -- -y --quiet --profile minimal
+    curl --proto "=https" --tlsv1.2 -sSf -o "$installer" https://sh.rustup.rs &&
+        sudo sh "$installer" -y --quiet --profile minimal
 } >"$logs/rust" 2>&1 &
 rust=$!
 

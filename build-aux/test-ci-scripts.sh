@@ -23,12 +23,13 @@ fake() {
 # when they run at the same time.
 fake sudo <<'SCRIPT'
 echo "sudo $*" >>"$CALLS"
-case "$*" in tee\ * | sh\ -s*) cat >/dev/null ;; esac
+case "$*" in tee\ *) cat >/dev/null ;; esac
 # shellcheck disable=SC2053 # $FAIL is a pattern.
 if [[ -n "${FAIL:-}" && "$*" == $FAIL ]]; then exit 7; fi
+case "$*" in sh\ *--profile*) [ -s "$2" ] || exit 9 ;; esac
 case "$*" in
 rm\ *) exec "$@" ;;
-snap\ install* | *apt-get\ install* | sh\ -s*)
+snap\ install* | *apt-get\ install* | sh\ *--profile*)
 	if [ -n "${MEET:-}" ]; then
 		touch "$MEET/$$"
 		for _ in {1..100}; do
@@ -40,7 +41,14 @@ snap\ install* | *apt-get\ install* | sh\ -s*)
 	;;
 esac
 SCRIPT
-fake curl <<<'exit 0'
+fake curl <<'SCRIPT'
+# shellcheck disable=SC2053 # $FAIL is a pattern.
+if [[ -n "${FAIL:-}" && "curl $*" == $FAIL ]]; then exit 7; fi
+while [ "$#" -gt 1 ]; do
+	[ "$1" != -o ] || echo installer >"$2"
+	shift
+done
+SCRIPT
 for name in node Xvfb; do fake "$name" <<<'exec /bin/sleep 60'; done
 fake sleep <<'SCRIPT'
 echo "sleep $*" >>"$CALLS"
@@ -57,14 +65,21 @@ fake git <<'SCRIPT'
 echo "git $*" >>"$CALLS"
 # shellcheck disable=SC2053 # $FAIL is a pattern.
 if [[ -n "${FAIL:-}" && "git $*" == $FAIL ]]; then exit 7; fi
+if [ "$1" = remote ]; then
+	[ ! -e remote ] || exit 3
+	touch remote
+fi
 [ "$1" = checkout ] || exit 0
 mkdir -p code .github/workflows
 echo "        packages: ${PACKAGES-xvfb icewm}" >.github/workflows/test.yml
 cat >code/fetch-deps.sh <<'DEPS'
-# Fails $BUSY times without a message, like the real one.
+# Like the real one, it skips a file that is there, and fails $BUSY times
+# without a message, leaving half a file.
 echo fetch-deps >>"$CALLS"
+mkdir -p deps
+[ ! -s deps/tool ] || exit 0
+echo depend >deps/tool
 [ "$(grep -c fetch-deps "$CALLS")" -gt "${BUSY:-0}" ] || exit 8
-mkdir deps
 echo dependency >deps/tool
 DEPS
 echo 'n=$(basename "$1"); mkdir -p "database/$n"; cat tool >"database/$n/screenshot.png"; echo "WARNING: No appdata file present"' >code/worker.sh
@@ -96,12 +111,12 @@ mkdir "$work/meet"
 MEET="$work/meet" run 0 sh "$setup"
 called 'sudo snap install snapcraft --classic'
 called 'sudo snap install gnome-46-2404-sdk gnome-46-2404 mesa-2404 gtk-common-themes'
-called 'sudo sh -s -- -y --quiet --profile minimal'
+grep -Eq '^sudo sh /[^ ]+ -y --quiet --profile minimal$' "$calls" || fail 'did not install Rust'
 packages="$(grep -F 'apt-get install' "$calls")"
 for package in build-essential xz-utils libudev-dev appstream; do
 	[[ " $packages " == *" $package "* ]] || fail "did not install $package"
 done
-for failure in 'snap install snapcraft*' 'snap install gnome*' '*apt-get install*' 'sh -s*'; do
+for failure in 'snap install snapcraft*' 'snap install gnome*' '*apt-get install*' 'sh *--profile*' 'curl*sh.rustup.rs'; do
 	FAIL="$failure" run 7 sh "$setup"
 done
 
@@ -177,11 +192,14 @@ called 'git fetch'
 passed
 # A busy server gets five tries, and each failure is reported.
 BUSY=4 CATALOG_WORK="$prepared" run 0 bash "$catalog" --prepare
-[ "$(grep -c '^Failed (exit 8): bash -x code/fetch-deps.sh' "$work/output")" = 4 ] || fail 'did not report every failure'
+[ "$(grep -c '^Failed (exit 8): fetch_deps' "$work/output")" = 4 ] || fail 'did not report every failure'
+[ "$(cat "$prepared/catalog/tool")" = dependency ] || fail 'kept half a download'
 rm -r "$prepared"
 BUSY=5 CATALOG_WORK="$prepared" run 1 bash "$catalog" --prepare
 [ "$(grep ^sleep "$calls" | tr '\n' ' ')" = 'sleep 2 sleep 5 sleep 15 sleep 30 sleep 0 ' ] || fail 'wrong pauses between tries'
 [ ! -e "$prepared/ready" ] || fail 'ready without the downloads'
+# The next one starts over in the same folder.
+CATALOG_WORK="$prepared" run 0 bash "$catalog" --prepare
 rm -r "$prepared"
 # A preparation that fails is not used.
 while read -r status tries failure; do

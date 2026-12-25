@@ -57,8 +57,15 @@ retry() {
 	return 1
 }
 
+# The catalog's script skips every file that is there, even one that a failed
+# download cut short, so each try starts without any. -x shows which one failed.
+fetch_deps() {
+	rm -rf deps && bash -x code/fetch-deps.sh
+}
+
 # Everything the test needs before it has an AppImage. $1 is the work folder.
 prepare() {
+	rm -rf "$1/catalog"
 	mkdir -p "$1/catalog"
 	local work
 	work="$(readlink -f "$1")"
@@ -83,8 +90,7 @@ prepare() {
 	# worker.sh converts the desktop file with dv (dupervisor), as the catalog
 	# workflow installs it. It skips asar, which only Electron apps need.
 	retry sudo gem install dupervisor -v 1.0.5
-	# It keeps the files it already has. -x shows which download failed.
-	retry bash -x code/fetch-deps.sh
+	retry fetch_deps
 	cp -a deps/. .
 	# The catalog workflow stops when this fails, so this test stops too.
 	sudo bash code/prep-dummy-soundcard.sh >/dev/null
