@@ -203,6 +203,7 @@ jobs:
           sh build-aux/test-cargo-test.sh
           sh build-aux/test-cargo-build.sh
           bash build-aux/test-build-tools.sh
+          bash build-aux/test-ci-scripts.sh
           sh build-aux/test-prune-build-cache.sh
           sh build-aux/test-cargo-version.sh
           sh build-aux/test-steam-manifest.sh
