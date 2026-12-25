@@ -28,6 +28,7 @@ cat >"$work/bin/cargo" <<'CARGO'
 if [[ $1 == mutants && $2 == --version ]]; then echo "cargo-mutants ${FAKE_VERSION:-27.1.0}"; exit 0; fi
 printf '%s\n' "$*" >>"$CARGO_CALLS"
 env | grep '_RUNNER=' >"$CARGO_CALLS.runner"
+echo "${CARGO_INCREMENTAL:-unset}" >"$CARGO_CALLS.incremental"
 [[ $1 == mutants ]] && exit "${FAKE_STATUS:-0}"
 exit 0
 CARGO
@@ -79,6 +80,11 @@ grep -Fq -- '--shard 2/6 --sharding round-robin' "$work/calls" || fail 'diff ign
 grep -Fq -- '--in-diff build/other/changes.diff' "$work/calls" || fail 'part lost the diff'
 grep -Fq -- '--in-place' "$work/calls" || fail 'no --in-place in CI'
 grep -Fq -- '--output build/other' "$work/calls" || fail 'output directory ignored'
+# rust-cache sets CARGO_INCREMENTAL=0, which costs each mutant a full rebuild.
+expect_code 0 mutants env CI=true CARGO_INCREMENTAL=0 scripts/mutants.sh shard 0/64
+[[ $(cat "$work/calls.incremental") == 1 ]] || fail 'mutants do not build incrementally in CI'
+expect_code 0 mutants env -u CARGO_INCREMENTAL scripts/mutants.sh shard 0/64
+[[ $(cat "$work/calls.incremental") == unset ]] || fail 'incremental builds forced outside CI'
 
 # A part of everything.
 expect_code 0 mutants scripts/mutants.sh shard 3/64

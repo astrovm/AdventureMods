@@ -11,6 +11,10 @@
 # GitHub Actions, or with ALLOW_HOST_CHANGES=1 on a throwaway machine.
 #
 # Usage: catalog-test.sh <AppImage> <catalog entry name>
+#        catalog-test.sh --prepare
+# --prepare only downloads and installs what the test needs, into $CATALOG_WORK,
+# so that CI can do it while the AppImage builds. A later run with the same
+# CATALOG_WORK uses it. Without CATALOG_WORK, one run does everything.
 # It writes log.txt, findings.txt and the screenshot to $CATALOG_RESULT
 # (default: appimage-catalog-result). It fails when the catalog test fails,
 # makes no screenshot, or finds a warning or error that is not in $known.
@@ -27,22 +31,83 @@ CATALOG_COMMIT="ba37bcf481d0e8429b4a5ef67d095c279dac7aa2"
 #   for its screenshot-ok label.
 known='^WARNING: (No appdata file present|The window is mostly dark)'
 
-if [ ! -f "${1:-}" ] || [ -z "${2:-}" ]; then
-	echo "Usage: $0 <AppImage> <catalog entry name>" >&2
+if [ "${1:-}" = --prepare ]; then
+	if [ -z "${CATALOG_WORK:-}" ]; then
+		echo "Set CATALOG_WORK to the folder to prepare." >&2
+		exit 2
+	fi
+elif [ ! -f "${1:-}" ] || [ -z "${2:-}" ]; then
+	echo "Usage: $0 <AppImage> <catalog entry name> | --prepare" >&2
 	exit 2
 fi
 if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${ALLOW_HOST_CHANGES:-}" != 1 ]; then
 	echo "This test changes the host as root. Run it on GitHub Actions, or set ALLOW_HOST_CHANGES=1 on a throwaway machine." >&2
 	exit 2
 fi
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# Downloads fail now and then, and the catalog's own do so without a message.
+retry() {
+	local delay
+	for delay in 2 5 15 30 0; do
+		"$@" >/dev/null && return
+		echo "Failed (exit $?): $*" >&2
+		sleep "$delay"
+	done
+	return 1
+}
+
+# The catalog's script skips every file that is there, even one that a failed
+# download cut short, so each try starts without any. -x shows which one failed.
+fetch_deps() {
+	rm -rf deps && bash -x code/fetch-deps.sh
+}
+
+# Everything the test needs before it has an AppImage. $1 is the work folder.
+prepare() {
+	rm -rf "$1/catalog"
+	mkdir -p "$1/catalog"
+	local work
+	work="$(readlink -f "$1")"
+	cd "$work/catalog"
+	# Only the test's own files: the rest of the catalog is thousands of
+	# entries and screenshots, and takes half a minute to download.
+	git init -q
+	git sparse-checkout set --no-cone /code/ /.github/
+	git remote add origin https://github.com/AppImage/appimage.github.io
+	retry git fetch -q --depth 1 --filter=blob:none origin "$CATALOG_COMMIT"
+	retry git checkout -q FETCH_HEAD
+	mkdir -p data database apps
+
+	echo "==> Installing the catalog's test packages"
+	packages="$(sed -n 's/^ *packages: *//p' .github/workflows/test.yml)"
+	if [ -z "$packages" ]; then
+		echo "Found no package list in the catalog's test.yml" >&2
+		exit 1
+	fi
+	# shellcheck disable=SC2086 # The list is space-separated.
+	sh "$script_dir/../ci-apt-install.sh" $packages >/dev/null
+	# worker.sh converts the desktop file with dv (dupervisor), as the catalog
+	# workflow installs it. It skips asar, which only Electron apps need.
+	retry sudo gem install dupervisor -v 1.0.5
+	retry fetch_deps
+	cp -a deps/. .
+	# The catalog workflow stops when this fails, so this test stops too.
+	sudo bash code/prep-dummy-soundcard.sh >/dev/null
+	touch "$work/ready"
+}
+
+if [ "$1" = --prepare ]; then
+	prepare "$CATALOG_WORK"
+	exit 0
+fi
+
 appimage="$(readlink -f "$1")"
 name="$2"
 result="$(readlink -f "${CATALOG_RESULT:-appimage-catalog-result}")"
-work="$(mktemp -d)"
+work="$(readlink -m "${CATALOG_WORK:-$(mktemp -d)}")"
 serve="$work/serve"
 catalog="$work/catalog"
-rm -rf "$result"
-mkdir -p "$result" "$serve"
 
 pids=()
 cleanup() {
@@ -54,26 +119,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-git clone -q --filter=blob:none https://github.com/AppImage/appimage.github.io "$catalog"
-git -C "$catalog" checkout -q "$CATALOG_COMMIT"
-cd "$catalog"
-
-echo "==> Installing the catalog's test packages"
-packages="$(sed -n 's/^ *packages: *//p' .github/workflows/test.yml)"
-if [ -z "$packages" ]; then
-	echo "Found no package list in the catalog's test.yml" >&2
-	exit 1
+if [ ! -e "$work/ready" ]; then
+	prepare "$work"
 fi
-sudo apt-get update -qq
-# shellcheck disable=SC2086 # The list is space-separated.
-sudo apt-get install -y -qq --no-install-recommends $packages >/dev/null
-# worker.sh converts the desktop file with dv (dupervisor), as the catalog
-# workflow installs it. It skips asar, which only Electron apps need.
-sudo gem install dupervisor -v 1.0.5 >/dev/null
-bash code/fetch-deps.sh >/dev/null
-cp -a deps/. .
-# The catalog workflow stops when this fails, so this test stops too.
-sudo bash code/prep-dummy-soundcard.sh >/dev/null
+rm -rf "$result"
+mkdir -p "$result" "$serve"
+cd "$catalog"
 
 # The catalog downloads the AppImage from the link in data/<name>. Serve this
 # one under its own file name, so that the name checks see the real name.

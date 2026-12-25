@@ -8,6 +8,13 @@ export OUTPUT="$3"
 export BUILDTYPE="$4"
 export APP_BIN="$5"
 
+# CI can keep compiled crates between runs in $CCACHE_DIR/cargo-target. Inside
+# a Flatpak build, CCACHE_DIR is the folder flatpak-builder --ccache keeps.
+# Without that folder, the build starts clean.
+if [ -n "${CCACHE_DIR:-}" ] && [ -d "$CCACHE_DIR/cargo-target" ]; then
+    export CARGO_TARGET_DIR="$CCACHE_DIR/cargo-target"
+fi
+
 # If CARGO_HOME is not already set (e.g. by Flatpak), use a local one
 if [ -z "${CARGO_HOME:-}" ]; then
     export CARGO_HOME="$CARGO_TARGET_DIR"/cargo-home

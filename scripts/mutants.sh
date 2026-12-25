@@ -29,8 +29,13 @@ args=(--test-tool nextest --no-shuffle --output "$output"
     # CI tests the unchanged code in its own jobs.
     --baseline skip)
 # A CI checkout is disposable: mutate it in place, so the restored build
-# cache serves every mutant. Elsewhere cargo-mutants works on a copy.
-if [[ -n ${CI:-} ]]; then args+=(--in-place); fi
+# cache serves every mutant. Each mutant then rebuilds only this crate, and
+# incremental builds reuse most of the previous one (rust-cache turns them
+# off for the whole job). Elsewhere cargo-mutants works on a copy.
+if [[ -n ${CI:-} ]]; then
+    args+=(--in-place)
+    export CARGO_INCREMENTAL=1
+fi
 case "${1:-}" in
     diff)
         base=${2:?$usage}
