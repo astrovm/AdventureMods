@@ -1,4 +1,4 @@
-FROM docker.io/library/rust:1.100.1-slim-trixie@sha256:6a8589f7477584a6dc4e8a573a3469fd8ce973e6c8124089da5bf37820d1c780
+FROM docker.io/library/rust:1.101.0-slim-trixie@sha256:5766cab9a1e65b8749b2b5df663ded4c67827990eb0e0a6130e8a11e8d9302bc
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
